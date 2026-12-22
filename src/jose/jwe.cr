@@ -134,7 +134,7 @@ module JOSE
       protected_h = protected_b64.empty? ? {} of String => JSON::Any : JSON.parse(String.new(Base64Url.decode(protected_b64))).as_h
 
       # General form has a "recipients" array; flattened form is a single entry.
-      entries = parsed["recipients"]?.try { |arr| arr.as_a.map(&.as_h) } || [parsed]
+      entries = parsed["recipients"]?.try(&.as_a.map(&.as_h)) || [parsed]
 
       entries.each do |entry|
         per_h = entry["header"]?.try(&.as_h)
@@ -270,7 +270,7 @@ module JOSE
     private def self.generate_cek(
       jwk : JWK, alg : String, enc : String, cek_len : Int32,
     ) : {Bytes, Bytes, Hash(String, JSON::Any)?, {Bytes, Bytes}?}
-      cek = Bytes.empty
+      cek : Bytes
       encrypted_key = Bytes.empty
       epk_json : Hash(String, JSON::Any)? = nil
       gcmkw : {Bytes, Bytes}? = nil
