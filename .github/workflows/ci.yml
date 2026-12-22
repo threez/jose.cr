@@ -10,12 +10,12 @@ jobs:
     name: Lint & compile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.2
       - name: Cache shards
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: lib
           key: ${{ runner.os }}-shards-${{ hashFiles('shard.lock') }}
@@ -38,12 +38,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.2
       - name: Cache shards
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: lib
           key: ${{ runner.os }}-shards-${{ hashFiles('shard.lock') }}
