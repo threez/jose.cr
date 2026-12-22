@@ -146,7 +146,7 @@ module JOSE
       parsed = JSON.parse(json).as_h
       payload_raw = parsed["payload"].as_s
 
-      entries = parsed["signatures"]?.try { |sigs| sigs.as_a.map(&.as_h) } || [parsed]
+      entries = parsed["signatures"]?.try(&.as_a.map(&.as_h)) || [parsed]
 
       last_b64 = true
       entries.each do |entry|
