@@ -86,6 +86,7 @@ jwk = JOSE::JWK.generate_key_oct
 jwt = JOSE::JWT.new
 jwt.subject    = "alice"
 jwt.issuer     = "example.com"
+jwt.audience   = "api"
 jwt.expires_at = Time.utc + 1.hour
 
 # Sign — the "typ": "JWT" header is added automatically.
