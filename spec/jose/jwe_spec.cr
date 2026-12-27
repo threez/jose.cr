@@ -326,4 +326,14 @@ describe JOSE::JWE do
       JOSE::JWE.json_decrypt(jwk, JOSE::JWE.json_encrypt(jwk, "x", overrides))
     end
   end
+
+  it "rejects truncated AES-GCM tags" do
+    jwk = generate_oct_jwk(32)
+    parts = JOSE::JWE.block_encrypt(jwk, "secret").compact.split('.')
+    tag = JOSE::Base64Url.decode(parts[4])
+    [0, 1, 4, 12, 15].each do |size|
+      parts[4] = JOSE::Base64Url.encode(tag[0, size])
+      expect_raises(ArgumentError, /tag must be 16 bytes/) { JOSE::JWE.block_decrypt(jwk, parts.join('.')) }
+    end
+  end
 end

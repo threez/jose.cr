@@ -46,6 +46,11 @@ module JOSE
       # Decrypts *ciphertext* with *key*, *iv*, and *aad*, verifying *tag*.
       # Raises if authentication fails.
       def self.decrypt(key : Bytes, iv : Bytes, ciphertext : Bytes, tag : Bytes, aad : Bytes) : Bytes
+        # RFC 7518 §5.3: 96-bit IV and 128-bit tag are required. OpenSSL would
+        # accept a truncated tag, which makes forging one a matter of guessing.
+        raise ArgumentError.new("AES-GCM: IV must be 12 bytes") unless iv.size == 12
+        raise ArgumentError.new("AES-GCM: authentication tag must be 16 bytes") unless tag.size == 16
+
         cipher = gcm_cipher(key.size)
         ctx = LibCrypto.evp_cipher_ctx_new
         raise "EVP_CIPHER_CTX_new failed" if ctx.null?
