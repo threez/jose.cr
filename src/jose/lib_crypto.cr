@@ -53,6 +53,9 @@ lib LibCryptoJose
   fun i2d_ECDSA_SIG(sig : ECDSA_SIG, pp : UInt8**) : LibC::Int
   fun d2i_ECDSA_SIG(sig : ECDSA_SIG*, pp : UInt8**, len : LibC::Long) : ECDSA_SIG
 
+  # ── Error queue ───────────────────────────────────────────────────────────
+  fun ERR_clear_error
+
   # ── EVP PKEY ──────────────────────────────────────────────────────────────
   fun EVP_PKEY_new : EVP_PKEY
   fun EVP_PKEY_free(pkey : EVP_PKEY)
@@ -148,7 +151,7 @@ lib LibCryptoJose
   EVP_PKEY_CTRL_RSA_PADDING     = 0x1001
   EVP_PKEY_CTRL_RSA_OAEP_MD     = 0x1009
   EVP_PKEY_CTRL_RSA_MGF1_MD     = 0x1005
-  EVP_PKEY_CTRL_RSA_PSS_SALTLEN = 0x1004
+  EVP_PKEY_CTRL_RSA_PSS_SALTLEN = 0x1002
 
   BIO_CTRL_INFO    =  3
   BIO_CTRL_PENDING = 10

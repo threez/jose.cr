@@ -73,8 +73,9 @@ module JOSE
     # ── Key set operations (immutable) ────────────────────────────────────────
 
     # Returns a new `JWKS` containing only public key material for every key.
+    # Symmetric (`oct`) keys have no public half and are left out.
     def to_public : JWKS
-      JWKS.new(@keys.map(&.to_public))
+      JWKS.new(@keys.reject { |k| k.kty == "oct" }.map(&.to_public))
     end
 
     # Returns a new `JWKS` with *jwk* appended.

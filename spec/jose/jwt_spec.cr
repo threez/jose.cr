@@ -649,4 +649,24 @@ describe JOSE::JWT do
       valid.should be_true
     end
   end
+
+  it "verify_strict returns false instead of raising for alg none" do
+    header = JOSE::Base64Url.encode(%({"alg":"none"}).to_slice)
+    payload = JOSE::Base64Url.encode(%({"sub":"mallory"}).to_slice)
+    valid, jwt, _ = JOSE::JWT.verify_strict(generate_oct_jwk(32), ["HS256"], "#{header}.#{payload}.")
+    valid.should be_false
+    jwt.sub.should eq("mallory")
+  end
+
+  it "accepts NumericDate claims with a fractional part (RFC 7519 §2)" do
+    jwk = generate_oct_jwk(32)
+    jwt = JOSE::JWT.from_binary(%({"exp":4102444800.5,"nbf":1300819380.25}))
+    valid, decoded, _ = JOSE::JWT.verify_strict(jwk, ["HS256"], JOSE::JWT.sign(jwk, jwt))
+    valid.should be_true
+    decoded.exp.should eq(Time.unix(4102444800) + 500.milliseconds)
+    decoded.nbf.should eq(Time.unix(1300819380) + 250.milliseconds)
+
+    expired = JOSE::JWT.from_binary(%({"exp":1300819380.5}))
+    JOSE::JWT.verify_strict(jwk, ["HS256"], JOSE::JWT.sign(jwk, expired))[0].should be_false
+  end
 end

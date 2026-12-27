@@ -89,7 +89,12 @@ module JOSE
         def {{ name }} : {{ raw_type }}
           raw = @fields[{{ key }}]?
           {% if nullable %}return nil if raw.nil?{% end %}
-          Time.unix(raw.not_nil!.as_i64)
+          # RFC 7519 §2: a NumericDate may have a fractional part.
+          if float = raw.not_nil!.as_f?
+            Time.unix(float.floor.to_i64) + (float - float.floor).seconds
+          else
+            Time.unix(raw.not_nil!.as_i64)
+          end
         end
 
         def {{ name }}=(value : {{ raw_type }})
@@ -316,30 +321,23 @@ module JOSE
                            aud : (String | Array(String))? = nil,
                            typ : String? = nil,
                            validate_claims : Bool = true) : {Bool, JWT, Hash(String, JSON::Any)}
-      valid, jwt, header = verify(jwk, signed)
+      compact = signed.is_a?(SignedBinary) ? signed.compact : signed
+      raise ArgumentError.new("Invalid compact JWS") unless compact.count('.') == 2
 
-      # §3.1 — algorithm allowlist
-      alg = header["alg"]?.try(&.as_s)
-      valid = false unless alg && allowed_algs.includes?(alg)
+      # §3.1 — algorithm allowlist, enforced before any key is used
+      header = peek_protected(compact)
+      alg = header["alg"]?.try(&.as_s?)
+      return {false, peek_payload(compact), header} unless alg && allowed_algs.includes?(alg)
+
+      valid, jwt, header = verify(jwk, compact)
+      return {false, jwt, header} unless valid
 
       # §3.11 — explicit typing
       if typ
         valid = false unless header["typ"]?.try(&.as_s) == typ
       end
 
-      # §3.3 — time-claim validation (exp / nbf)
-      if validate_claims
-        valid = false if jwt.expired?
-        valid = false if jwt.not_yet_valid?
-      end
-
-      # §3.8 — issuer
-      if iss
-        valid = false unless jwt.iss == iss
-      end
-
-      # §3.9 — audience
-      valid = false if aud && !aud_match?(jwt.aud, aud)
+      valid = false unless claims_valid?(jwt, iss, aud, validate_claims)
 
       {valid, jwt, header}
     end
@@ -384,6 +382,17 @@ module JOSE
     end
 
     # ── Private helpers ──────────────────────────────────────────────────────
+
+    private def self.claims_valid?(jwt : JWT, iss : String?, aud : (String | Array(String))?,
+                                   validate_time : Bool) : Bool
+      # §3.3 — time-claim validation (exp / nbf)
+      return false if validate_time && !jwt.valid_at?
+      # §3.8 — issuer
+      return false if iss && jwt.iss != iss
+      # §3.9 — audience
+      return false if aud && !aud_match?(jwt.aud, aud)
+      true
+    end
 
     # Returns `true` when *jwt_aud* contains at least one value from *expected*.
     private def self.aud_match?(jwt_aud : (String | Array(String))?,

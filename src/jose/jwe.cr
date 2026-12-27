@@ -17,6 +17,14 @@ module JOSE
   # - *AES-GCM:* `A128GCM`, `A192GCM`, `A256GCM`
   # - *AES-CBC + HMAC-SHA2:* `A128CBC-HS256`, `A192CBC-HS384`, `A256CBC-HS512`
   module JWE
+    # Largest PBES2 iteration count (`p2c`) accepted by `block_decrypt`. The value
+    # comes from the untrusted token header and directly controls the CPU time
+    # spent. Raise it if you encrypt with a larger `p2c`.
+    class_property max_p2c : Int32 = 1_000_000
+
+    # Largest size in bytes a `"zip": "DEF"` payload may expand to on decryption.
+    class_property max_inflated_size : Int32 = 10 * 1024 * 1024
+
     # Encrypts *plain_text* for *jwk* and returns a compact `EncryptedBinary`.
     #
     # *header_overrides* is an optional map that may contain:
@@ -39,10 +47,10 @@ module JOSE
       cek_len, iv_len = enc_params(enc)
 
       # ── Generate CEK and encrypted_key ────────────────────────────────────
-      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len)
+      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
       # ── Build protected header ─────────────────────────────────────────────
-      kid = jwk["kid"]?.try(&.as_s)
+      kid = (header_overrides.try(&.["kid"]?) || jwk["kid"]?).try(&.as_s)
       protected_header = build_protected_header(alg, enc, zip, kid, epk_json, gcmkw, header_overrides)
 
       # ── Encrypt content ────────────────────────────────────────────────────
@@ -87,9 +95,9 @@ module JOSE
       zip = header_overrides.try(&.["zip"]?.try(&.as_s))
       cek_len, iv_len = enc_params(enc)
 
-      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len)
+      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
-      kid = jwk["kid"]?.try(&.as_s)
+      kid = (header_overrides.try(&.["kid"]?) || jwk["kid"]?).try(&.as_s)
       protected_b64 = build_protected_header(alg, enc, zip, kid, epk_json, gcmkw, header_overrides)
 
       aad_b64 = aad.try { |bytes| Base64Url.encode(bytes) }
@@ -136,6 +144,7 @@ module JOSE
       # General form has a "recipients" array; flattened form is a single entry.
       entries = parsed["recipients"]?.try(&.as_a.map(&.as_h)) || [parsed]
 
+      failure : Exception? = nil
       entries.each do |entry|
         per_h = entry["header"]?.try(&.as_h)
         ek_b64 = entry["encrypted_key"]?.try(&.as_s) || ""
@@ -146,6 +155,7 @@ module JOSE
         per_h.try { |hdr| hdr.each { |key, val| merged[key] = val } }
         unprotected_h.try { |hdr| hdr.each { |key, val| merged[key] = val } }
         protected_h.each { |key, val| merged[key] = val }
+        check_crit(merged)
 
         alg = merged["alg"]?.try(&.as_s)
         enc = merged["enc"]?.try(&.as_s)
@@ -158,12 +168,18 @@ module JOSE
           next
         end
 
-        plaintext = enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+        # RSA1_5 only detects a foreign recipient here, so keep trying the others.
+        plaintext = begin
+          enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+        rescue ex
+          failure ||= ex
+          next
+        end
         plaintext = deflate_decompress(plaintext) if merged["zip"]?.try(&.as_s) == "DEF"
         return String.new(plaintext)
       end
 
-      raise ArgumentError.new("No matching recipient in JWE JSON")
+      raise(failure || ArgumentError.new("No matching recipient in JWE JSON"))
     end
 
     # Encrypts *plain_text* using a PBES2 password-based key-wrap algorithm.
@@ -211,7 +227,9 @@ module JOSE
 
       iv = Random::Secure.random_bytes(iv_len)
       aad = protected_header.to_slice
-      ciphertext, tag = enc_encrypt(enc, cek, iv, plain_text.to_slice, aad)
+      zip = header_overrides.try(&.["zip"]?.try(&.as_s))
+      content = zip == "DEF" ? deflate_compress(plain_text.to_slice) : plain_text.to_slice
+      ciphertext, tag = enc_encrypt(enc, cek, iv, content, aad)
 
       assemble_compact(protected_header, encrypted_key, iv, ciphertext, tag)
     end
@@ -225,6 +243,7 @@ module JOSE
       enc = header["enc"].as_s
       p2s = Base64Url.decode(header["p2s"].as_s)
       p2c = header["p2c"].as_i
+      raise ArgumentError.new("PBES2 iteration count #{p2c} exceeds JWE.max_p2c") if p2c > max_p2c
       aad = protected_header_b64.to_slice
 
       unless alg.starts_with?("PBES2-")
@@ -235,6 +254,7 @@ module JOSE
       cek = JWA::AES_KW.unwrap(kek, encrypted_key_bytes)
 
       plaintext = enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+      plaintext = deflate_decompress(plaintext) if header["zip"]?.try(&.as_s) == "DEF"
       String.new(plaintext)
     end
 
@@ -269,6 +289,7 @@ module JOSE
 
     private def self.generate_cek(
       jwk : JWK, alg : String, enc : String, cek_len : Int32,
+      header_overrides : Hash(String, JSON::Any)?,
     ) : {Bytes, Bytes, Hash(String, JSON::Any)?, {Bytes, Bytes}?}
       cek : Bytes
       encrypted_key = Bytes.empty
@@ -289,13 +310,13 @@ module JOSE
       when "ECDH-ES"
         # RFC 7518 §4.6.2: for direct key agreement the ConcatKDF algorithm ID
         # is the "enc" value, not the "alg" value.
-        cek, epk_json = ecdh_es_derive(jwk, enc, enc, cek_len * 8)
+        cek, epk_json = ecdh_es_derive(jwk, enc, cek_len * 8, header_overrides)
       when "ECDH-ES+A128KW", "ECDH-ES+A192KW", "ECDH-ES+A256KW"
         kw_alg = alg[8..] # "A128KW" etc.
         kw_key_len = kw_alg_key_len(kw_alg)
         # RFC 7518 §4.6.2: for key wrapping, the ConcatKDF algorithm ID is the
         # full "alg" value (e.g. "ECDH-ES+A128KW"), not the stripped KW portion.
-        derived, epk_json = ecdh_es_derive(jwk, alg, enc, kw_key_len * 8)
+        derived, epk_json = ecdh_es_derive(jwk, alg, kw_key_len * 8, header_overrides)
         cek = Random::Secure.random_bytes(cek_len)
         encrypted_key = JWA::AES_KW.wrap(derived, cek)
       when "RSA-OAEP"
@@ -379,8 +400,14 @@ module JOSE
       ciphertext = Base64Url.decode(parts[3])
       tag = Base64Url.decode(parts[4])
       header = JSON.parse(String.new(Base64Url.decode(protected_b64))).as_h
+      check_crit(header)
 
       {protected_b64, encrypted_key, iv, ciphertext, tag, header}
+    end
+
+    # RFC 7516 §4.1.13 — no critical extensions are supported.
+    private def self.check_crit(header : Hash(String, JSON::Any)) : Nil
+      raise ArgumentError.new("Unsupported critical JWE header") unless Crit.understood?(header, [] of String)
     end
 
     private def self.resolve_alg_enc(jwk : JWK, overrides : Hash(String, JSON::Any)?) : {String, String}
@@ -456,15 +483,35 @@ module JOSE
       when "RSA-OAEP-256"
         rsa_decrypt(jwk, encrypted_key, :oaep_sha256)
       when "RSA1_5"
-        rsa_decrypt(jwk, encrypted_key, :pkcs1)
+        rsa1_5_unwrap(jwk, encrypted_key, cek_len)
       else
         raise ArgumentError.new("Unsupported JWE alg: #{alg}")
+      end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
+    end
+
+    # RFC 7516 §11.5: a decryption failure must be indistinguishable from a wrong
+    # key (padding oracle), so continue with a random CEK and let the
+    # authentication tag check fail instead.
+    private def self.rsa1_5_unwrap(jwk : JWK, encrypted_key : Bytes, cek_len : Int32) : Bytes
+      fallback = Random::Secure.random_bytes(cek_len)
+      raise ArgumentError.new("RSA1_5 requires a private RSA key") unless jwk.kty == "RSA" && jwk.private?
+      rsa = jwk.rsa_raw_key
+      begin
+        cek = JWA::RSA_KW.decrypt(rsa, encrypted_key, :pkcs1)
+        cek.size == cek_len ? cek : fallback
+      rescue
+        fallback
+      ensure
+        LibCryptoJose.RSA_free(rsa)
       end
     end
 
     # Returns {cek, epk_json_map} for ECDH-ES alg variants (encryption side).
-    private def self.ecdh_es_derive(jwk : JWK, alg : String, enc : String,
-                                    key_bits : Int32) : {Bytes, Hash(String, JSON::Any)}
+    private def self.ecdh_es_derive(jwk : JWK, alg : String, key_bits : Int32,
+                                    header : Hash(String, JSON::Any)?) : {Bytes, Hash(String, JSON::Any)}
       recipient_pub = jwk.ec_public_key
       begin
         crv = jwk["crv"].as_s
@@ -472,7 +519,7 @@ module JOSE
         ephemeral = JWA::ECDH_ES.generate_ephemeral(nid)
         begin
           shared = JWA::ECDH_ES.compute_shared_secret(ephemeral, recipient_pub)
-          derived = JWA::ECDH_ES.derive_key(shared, alg, key_bits)
+          derived = JWA::ECDH_ES.derive_key(shared, alg, key_bits, party_info(header, "apu"), party_info(header, "apv"))
 
           pub_bytes = JWA::ECDH_ES.public_key_bytes(ephemeral)
           field_size = JWA::ECDH_ES.ec_field_size(ephemeral)
@@ -505,13 +552,18 @@ module JOSE
         recipient_priv = jwk.ec_private_key
         begin
           shared = JWA::ECDH_ES.compute_shared_secret(recipient_priv, ephemeral_pub)
-          JWA::ECDH_ES.derive_key(shared, alg, key_bits)
+          JWA::ECDH_ES.derive_key(shared, alg, key_bits, party_info(header, "apu"), party_info(header, "apv"))
         ensure
           LibCrypto.ec_key_free(recipient_priv)
         end
       ensure
         LibCrypto.ec_key_free(ephemeral_pub)
       end
+    end
+
+    # Decodes the PartyUInfo / PartyVInfo header (RFC 7518 §4.6.1.2, §4.6.1.3).
+    private def self.party_info(header : Hash(String, JSON::Any)?, name : String) : Bytes
+      header.try(&.[name]?).try { |value| Base64Url.decode(value.as_s) } || Bytes.empty
     end
 
     private def self.enc_encrypt(enc : String, cek : Bytes, iv : Bytes,
@@ -536,6 +588,9 @@ module JOSE
       else
         raise ArgumentError.new("Unsupported enc: #{enc}")
       end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
     end
 
     private def self.rsa_encrypt(jwk : JWK, plaintext : Bytes, mode : Symbol) : Bytes
@@ -564,7 +619,8 @@ module JOSE
 
     private def self.deflate_decompress(data : Bytes) : Bytes
       out_io = IO::Memory.new
-      Compress::Deflate::Reader.open(IO::Memory.new(data)) { |rdr| IO.copy(rdr, out_io) }
+      Compress::Deflate::Reader.open(IO::Memory.new(data)) { |rdr| IO.copy(rdr, out_io, max_inflated_size.to_i64 + 1) }
+      raise ArgumentError.new("Decompressed JWE payload exceeds JWE.max_inflated_size") if out_io.size > max_inflated_size
       out_io.to_slice
     end
   end

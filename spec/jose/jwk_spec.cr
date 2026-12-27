@@ -272,4 +272,16 @@ describe JOSE::JWK do
       pub["qi"]?.should be_nil
     end
   end
+
+  it "to_public strips the additional primes of multi-prime RSA keys" do
+    map = generate_rsa_jwk.map.merge({"oth" => JSON.parse(%([{"r":"AQ","d":"AQ","t":"AQ"}]))})
+    JOSE::JWK.from_map(map).to_public["oth"]?.should be_nil
+  end
+
+  it "signs with an RSA private key that only has n, e and d (RFC 7518 §6.3.2)" do
+    full = generate_rsa_jwk
+    minimal = JOSE::JWK.from_map(full.map.select("kty", "n", "e", "d"))
+    full.to_public.verify(minimal.sign("hello")).should eq({true, "hello"})
+    minimal.block_decrypt(full.to_public.block_encrypt("secret")).should eq("secret")
+  end
 end

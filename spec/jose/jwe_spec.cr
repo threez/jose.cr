@@ -315,4 +315,113 @@ describe JOSE::JWE do
       decrypted.should eq("The true sign of intelligence is not knowledge but imagination.")
     end
   end
+
+  it "rejects unknown critical extensions (RFC 7516 §4.1.13)" do
+    jwk = generate_oct_jwk(32)
+    overrides = JSON.parse(%({"crit":["ext"],"ext":1})).as_h
+    expect_raises(ArgumentError, /critical/) do
+      JOSE::JWE.block_decrypt(jwk, JOSE::JWE.block_encrypt(jwk, "x", overrides))
+    end
+    expect_raises(ArgumentError, /critical/) do
+      JOSE::JWE.json_decrypt(jwk, JOSE::JWE.json_encrypt(jwk, "x", overrides))
+    end
+  end
+
+  it "rejects truncated AES-GCM tags" do
+    jwk = generate_oct_jwk(32)
+    parts = JOSE::JWE.block_encrypt(jwk, "secret").compact.split('.')
+    tag = JOSE::Base64Url.decode(parts[4])
+    [0, 1, 4, 12, 15].each do |size|
+      parts[4] = JOSE::Base64Url.encode(tag[0, size])
+      expect_raises(ArgumentError, /tag must be 16 bytes/) { JOSE::JWE.block_decrypt(jwk, parts.join('.')) }
+    end
+  end
+
+  describe "RSA1_5 (RFC 7516 §11.5)" do
+    overrides = JSON.parse(%({"alg":"RSA1_5","enc":"A128GCM"})).as_h
+
+    it "reports a corrupt encrypted_key exactly like a wrong tag" do
+      jwk = generate_rsa_jwk
+      parts = JOSE::JWE.block_encrypt(jwk, "secret", overrides).compact.split('.')
+      key = JOSE::Base64Url.decode(parts[1])
+      wrong_size = JOSE::JWE.block_encrypt(jwk, "secret", overrides.merge({"enc" => JSON::Any.new("A256GCM")}))
+      corrupt = Array.new(4) { |i| JOSE::Base64Url.encode(key.dup.tap { |k| k[100 + i] ^= 1_u8 }) }
+      (corrupt << wrong_size.compact.split('.')[1]).each do |encrypted_key|
+        token = [parts[0], encrypted_key, parts[2], parts[3], parts[4]].join('.')
+        expect_raises(Exception, "AES-GCM tag verification failed") { JOSE::JWE.block_decrypt(jwk, token) }
+      end
+    end
+
+    it "json_decrypt tries the remaining recipients" do
+      mine = generate_rsa_jwk
+      parts = JOSE::JWE.block_encrypt(mine, "for me", overrides).compact.split('.')
+      foreign = JOSE::JWE.block_encrypt(generate_rsa_jwk, "x", overrides).compact.split('.')[1]
+      json = {
+        "protected" => parts[0],
+        "recipients" => [{"encrypted_key" => foreign}, {"encrypted_key" => parts[1]}],
+        "iv" => parts[2], "ciphertext" => parts[3], "tag" => parts[4],
+      }.to_json
+      JOSE::JWE.json_decrypt(mine, json).should eq("for me")
+    end
+  end
+
+  describe "ECDH-ES key derivation (RFC 7518 §4.6)" do
+    it "derives keys longer than one SHA-256 block (direct agreement)" do
+      jwk = JOSE::JWK.generate_key_ec
+      %w[A192CBC-HS384 A256CBC-HS512].each do |enc|
+        overrides = JSON.parse({"alg" => "ECDH-ES", "enc" => enc}.to_json).as_h
+        jwk.block_decrypt(jwk.block_encrypt("hello", overrides)).should eq("hello")
+      end
+    end
+
+    it "honours apu and apv (RFC 7518 Appendix C)" do
+      bob = JOSE::JWK.from_binary(%({"kty":"EC","crv":"P-256","x":"weNJy2HscCSM6AEDTDg04biOvhFhyyWvOHQfeF_PxMQ","y":"e8lnCO-AlStT-NJVX-crhB7QRYhiix03illJOVAOyck","d":"VEmDZpDXXK8p8N0Cndsxs924q6nS1RXFASRl6BfUqdw"}))
+      header = %({"alg":"ECDH-ES","enc":"A128GCM","apu":"QWxpY2U","apv":"Qm9i","epk":{"kty":"EC","crv":"P-256","x":"gI0GAILBdu7T53akrFmMyGcsF3n5dO7MmwNBHKW5SV0","y":"SLW_xSffzlPWrHEVI30DHM_4egVwt3NQqeUD7nMFpps"}})
+      protected_b64 = JOSE::Base64Url.encode(header.to_slice)
+      # Content encrypted under the derived key published in the appendix.
+      cek = JOSE::Base64Url.decode("VqqN6vgjbSBcIijNcacQGg")
+      iv = Bytes.new(12, 7_u8)
+      ciphertext, tag = JOSE::JWA::AES_GCM.encrypt(cek, iv, "hi bob".to_slice, protected_b64.to_slice)
+      token = [protected_b64, "", JOSE::Base64Url.encode(iv), JOSE::Base64Url.encode(ciphertext), JOSE::Base64Url.encode(tag)].join('.')
+      bob.block_decrypt(token).should eq("hi bob")
+
+      overrides = JSON.parse(%({"alg":"ECDH-ES+A128KW","apu":"QWxpY2U","apv":"Qm9i"})).as_h
+      bob.block_decrypt(bob.block_encrypt("hi", overrides)).should eq("hi")
+    end
+  end
+
+  it "uses the kid from header_overrides" do
+    overrides = {"kid" => JSON::Any.new("mine")}
+    jwk = generate_oct_jwk(32)
+    jwk.block_encrypt("x", overrides).peek_protected["kid"].as_s.should eq("mine")
+    jwk.with(kid: "key").block_encrypt("x", overrides).peek_protected["kid"].as_s.should eq("mine")
+    protected_b64 = JSON.parse(JOSE::JWE.json_encrypt(jwk, "x", overrides))["protected"].as_s
+    JOSE::JWE.peek_protected(protected_b64)["kid"].as_s.should eq("mine")
+  end
+
+  it "rejects an excessive PBES2 iteration count without running it" do
+    header = JOSE::Base64Url.encode(%({"alg":"PBES2-HS256+A128KW","enc":"A128GCM","p2s":"AAAAAAAAAAA","p2c":2147483647}).to_slice)
+    key = JOSE::Base64Url.encode(Bytes.new(24))
+    expect_raises(ArgumentError, /max_p2c/) { JOSE::JWE.block_decrypt("pw", "#{header}.#{key}.AA.AA.AA") }
+  end
+
+  it "applies zip: DEF to PBES2 tokens" do
+    overrides = JSON.parse(%({"p2c":1000,"zip":"DEF"})).as_h
+    token = JOSE::JWE.block_encrypt("pw", "a" * 1000, overrides)
+    JOSE::JWE.peek_ciphertext(token.compact).size.should be < 100
+    JOSE::JWE.block_decrypt("pw", token).should eq("a" * 1000)
+  end
+
+  it "stops inflating at max_inflated_size" do
+    jwk = generate_oct_jwk(32)
+    zip = {"zip" => JSON::Any.new("DEF")}
+    limit = JOSE::JWE.max_inflated_size
+    begin
+      JOSE::JWE.max_inflated_size = 1000
+      jwk.block_decrypt(jwk.block_encrypt("a" * 1000, zip)).size.should eq(1000)
+      expect_raises(ArgumentError, /max_inflated_size/) { jwk.block_decrypt(jwk.block_encrypt("a" * 1001, zip)) }
+    ensure
+      JOSE::JWE.max_inflated_size = limit
+    end
+  end
 end

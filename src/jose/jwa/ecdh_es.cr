@@ -46,7 +46,7 @@ module JOSE
         end
       end
 
-      # Derives a symmetric key via Concat KDF (SHA-256 single-pass).
+      # Derives a symmetric key via Concat KDF (SHA-256).
       def self.derive_key(shared_secret : Bytes, algorithm : String, key_bits : Int32,
                           apu : Bytes = Bytes.empty, apv : Bytes = Bytes.empty) : Bytes
         ConcatKDF.derive(shared_secret, algorithm, key_bits, apu, apv)

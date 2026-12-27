@@ -336,4 +336,93 @@ describe JOSE::JWS do
       claims["iss"].as_s.should eq("joe")
     end
   end
+
+  it "EdDSA verify rejects a tampered payload and a foreign signature" do
+    jwk = JOSE::JWK.generate_key_okp
+    header, _, sig = JOSE::JWS.sign(jwk, "original").compact.split('.')
+    tampered = "#{header}.#{JOSE::Base64Url.encode("tampered".to_slice)}.#{sig}"
+    JOSE::JWS.verify(jwk, tampered).should eq({false, "tampered"})
+
+    other = JOSE::JWS.sign(JOSE::JWK.generate_key_okp, "original")
+    JOSE::JWS.verify(jwk, other).should eq({false, "original"})
+  end
+
+  it "EdDSA verify returns false for a signature with an out-of-range scalar" do
+    jwk = JOSE::JWK.generate_key_okp
+    header, payload, sig = JOSE::JWS.sign(jwk, "original").compact.split('.')
+    bytes = JOSE::Base64Url.decode(sig)
+    bytes[32, 32].fill(0xff_u8)
+    valid, _ = JOSE::JWS.verify(jwk, "#{header}.#{payload}.#{JOSE::Base64Url.encode(bytes)}")
+    valid.should be_false
+  end
+
+  describe "crit header (RFC 7515 §4.1.11)" do
+    jwk = generate_oct_jwk(32)
+
+    it "rejects unknown critical extensions" do
+      overrides = JSON.parse(%({"crit":["http://example.invalid/exp"],"http://example.invalid/exp":1})).as_h
+      JOSE::JWS.verify(jwk, JOSE::JWS.sign(jwk, "x", overrides))[0].should be_false
+      JOSE::JWS.verify_json(jwk, JOSE::JWS.sign_json(jwk, "x", overrides))[0].should be_false
+    end
+
+    it "rejects malformed crit values and names missing from the header" do
+      [%({"crit":[]}), %({"crit":"b64"}), %({"crit":["b64"]})].each do |json|
+        signed = JOSE::JWS.sign(jwk, "x", JSON.parse(json).as_h)
+        JOSE::JWS.verify(jwk, signed)[0].should be_false
+      end
+    end
+
+    it "rejects crit in the unprotected header" do
+      unprotected = JSON.parse(%({"crit":["b64"],"b64":false})).as_h
+      JOSE::JWS.verify_json(jwk, JOSE::JWS.sign_json(jwk, "x", unprotected: unprotected))[0].should be_false
+    end
+  end
+
+  it "infers the ECDSA algorithm from the curve" do
+    {"P-256" => "ES256", "P-384" => "ES384", "P-521" => "ES512"}.each do |crv, alg|
+      jwk = JOSE::JWK.generate_key_ec(crv: crv)
+      signed = jwk.sign("hello")
+      signed.peek_protected["alg"].as_s.should eq(alg)
+      jwk.verify(signed).should eq({true, "hello"})
+    end
+  end
+
+  it "refuses to sign with an ECDSA algorithm that does not match the curve" do
+    jwk = JOSE::JWK.generate_key_ec(crv: "P-384")
+    expect_raises(ArgumentError, /ES256 requires a P-256 key/) do
+      JOSE::JWS.sign(jwk, "hello", {"alg" => JSON::Any.new("ES256")})
+    end
+  end
+
+  it "verify returns false when alg does not fit the key type" do
+    rsa = generate_rsa_jwk.to_public
+    ec = JOSE::JWK.generate_key_ec
+    oct = generate_oct_jwk(32)
+    JOSE::JWS.verify(rsa, oct.sign("x"))[0].should be_false
+    JOSE::JWS.verify(rsa, ec.sign("x"))[0].should be_false
+    JOSE::JWS.verify(ec, oct.sign("x"))[0].should be_false
+    JOSE::JWS.verify(oct, ec.sign("x"))[0].should be_false
+  end
+
+  it "signs the detached RFC 7797 §4.2 example" do
+    jwk = JOSE::JWK.from_binary(%q({"kty":"oct","k":"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"}))
+    token = JOSE::JWS.sign_detached(jwk, "$.02", {"b64" => JSON::Any.new(false)})
+    token.should eq("eyJhbGciOiJIUzI1NiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19..A5dxf2s96_n5FLueVuW1Z_vh161FwXZC4YLPff6dmDY")
+    JOSE::JWS.verify_detached(jwk, token, "$.02").should eq({true, "$.02"})
+  end
+
+  it "leaves no OpenSSL errors behind when verification or decryption fails" do
+    LibCryptoJose.ERR_clear_error
+    rsa = generate_rsa_jwk
+    header, _, sig = rsa.sign("x").compact.split('.')
+    JOSE::JWS.verify(rsa, "#{header}.eQ.#{sig}")[0].should be_false
+    LibCrypto.err_get_error.should eq(0)
+
+    JOSE::JWK.from_pem(JOSE::JWK.generate_key_ec.to_pem).kty.should eq("EC")
+    LibCrypto.err_get_error.should eq(0)
+
+    token = generate_rsa_jwk.block_encrypt("x")
+    expect_raises(Exception) { rsa.block_decrypt(token) }
+    LibCrypto.err_get_error.should eq(0)
+  end
 end

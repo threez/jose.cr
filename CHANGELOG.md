@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-27
+
+### Security
+
+- `EdDSA` signatures were never actually checked: `JWS.verify`, `JWT.verify` and
+  `JWT.verify_strict` reported *valid* for any well-formed 64-byte signature, so
+  tokens could be forged. **Upgrade if you verify with Ed25519 (`OKP`) keys.**
+- Tokens with a `crit` header naming an extension this library does not implement
+  are now rejected (RFC 7515 §4.1.11, RFC 7516 §4.1.13) instead of being accepted
+  with the extension ignored. Only `b64` (JWS) is understood.
+- AES-GCM decryption (`A*GCM` and `A*GCMKW`) now requires the full 16-byte tag and
+  a 12-byte IV. A tag truncated to one byte was accepted before, so a modified
+  ciphertext could be forged in about 256 attempts.
+- `JWKS#to_public` leaves out symmetric (`oct`) keys. It used to copy them
+  including the secret `k`, so publishing the result as `jwks.json` (as the README
+  shows) leaked the key. **Rotate any `oct` key published that way.**
+- `JWK#to_public` also removes `oth` (additional primes of multi-prime RSA keys).
+- `RSA1_5` decryption no longer reveals whether the PKCS#1 v1.5 padding was valid
+  (RFC 7516 §11.5): a bad `encrypted_key` now fails the same way as a bad tag.
+- `JWE.block_decrypt` limits the work an untrusted token can demand: the PBES2
+  iteration count to `JWE.max_p2c` (1,000,000; `p2c` = 2^31-1 used to run for many
+  minutes) and `zip: DEF` payloads to `JWE.max_inflated_size` (10 MiB). Raise these
+  class properties if you legitimately exceed them.
+
+### Fixed
+
+- Signing with a P-384 or P-521 key without an explicit `alg` picked `ES256`,
+  wrote outside the signature buffer and returned a corrupt signature. The
+  algorithm now follows the curve, and an `ES*` algorithm that does not match the
+  key's curve is refused (RFC 7518 §3.4).
+- `JWS.verify` returns `false` instead of raising `KeyError`/`ArgumentError` when
+  the token's `alg` does not fit the key type.
+- `JWT.verify_strict` checks the algorithm allowlist before touching the key and
+  returns `false` for `alg: none` and other unsupported algorithms, as documented,
+  instead of raising. Claims are only evaluated once the signature is valid.
+- `exp`, `nbf` and `iat` with a fractional part (allowed by RFC 7519 §2) no longer
+  raise `TypeCastError`.
+- `JWE.json_decrypt` tries the remaining recipients when an `RSA1_5` entry was meant
+  for somebody else.
+- `ECDH-ES` with `A192CBC-HS384` or `A256CBC-HS512` raised `IndexError`; the Concat
+  KDF now runs as many rounds as the key needs.
+- `apu` / `apv` headers are part of the `ECDH-ES` key derivation (RFC 7518 §4.6.2).
+  They were ignored, so tokens using them could not be exchanged with other
+  implementations. Tokens written with `apu`/`apv` by earlier versions of this
+  library cannot be decrypted any more.
+- `JWE.block_encrypt` and `JWE.json_encrypt` no longer drop a `kid` given in
+  `header_overrides`.
+- `zip: DEF` was announced in the header but not applied when encrypting with a
+  password, and ignored when decrypting.
+- RSA private keys without the optional CRT members (`p`, `q`, `dp`, `dq`, `qi`)
+  raised `KeyError` on use.
+- An EC key was leaked for every invalid point, e.g. a bogus `epk` in a JWE.
+- `JWS.sign_detached` with `b64: false` accepts payloads containing `.`; only
+  attached compact payloads are restricted (RFC 7797 §5.2).
+- Failed verifications and decryptions, and `JWK.from_pem`, left errors in OpenSSL's
+  per-thread queue, which made the end of an unrelated TLS connection raise
+  `OpenSSL::SSL::Error`.
+- Every `ES*` verification leaked the DER-encoded signature.
+- `PS256`/`PS384`/`PS512` with OpenSSL before 3.0: the control command for the salt
+  length was wrong, so the salt did not have the digest's size (RFC 7518 §3.5).
+
 ## [1.3.3] - 2026-10-11
 
 ### Changed

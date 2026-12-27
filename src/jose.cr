@@ -6,6 +6,7 @@ require "json"
 require "ed25519"
 require "./jose/lib_crypto"
 require "./jose/base64url"
+require "./jose/crit"
 require "./jose/encrypted_binary"
 require "./jose/signed_binary"
 require "./jose/jwa/aes_kw"
@@ -151,6 +152,7 @@ require "./jose/jwt"
 # jwks = JOSE::JWKS.new([k1_with_kid, k2_with_kid])
 #
 # # Publish only public key material (e.g. as /.well-known/jwks.json).
+# # Symmetric keys such as k2 have no public half and are left out.
 # public_jwks = jwks.to_public
 # public_jwks.to_binary # => {"keys":[...]}
 #
@@ -244,5 +246,5 @@ require "./jose/jwt"
 # ```
 module JOSE
   # Current library version.
-  VERSION = "1.3.5"
+  VERSION = "1.3.6"
 end
