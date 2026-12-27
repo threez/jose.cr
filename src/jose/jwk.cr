@@ -361,6 +361,9 @@ module JOSE
         raise "EC_POINT_oct2point failed" unless ret == 1
         ret = LibCryptoJose.EC_KEY_set_public_key(key, point)
         raise "EC_KEY_set_public_key failed" unless ret == 1
+      rescue ex
+        LibCrypto.ec_key_free(key)
+        raise ex
       ensure
         LibCryptoJose.EC_POINT_free(point)
       end
@@ -371,8 +374,8 @@ module JOSE
     # NOTE: Caller must free the returned key with `LibCrypto.ec_key_free`.
     def ec_private_key : LibCrypto::EC_KEY
       raise ArgumentError.new("JWK has no private key (d)") unless @map["d"]?
-      key = ec_public_key
       d_bytes = Base64Url.decode(@map["d"].as_s)
+      key = ec_public_key
       bn = LibCryptoJose.BN_bin2bn(d_bytes, d_bytes.size, LibCryptoJose::BIGNUM.null)
       raise "BN_bin2bn failed" if bn.null?
       ret = LibCryptoJose.EC_KEY_set_private_key(key, bn)
@@ -388,39 +391,24 @@ module JOSE
       key_bits = n_bytes.size * 8
       raise ArgumentError.new("RSA key size must be at least 2048 bits (got #{key_bits})") if key_bits < 2048
 
+      e_bytes = Base64Url.decode(@map["e"].as_s)
+      d_bytes = @map["d"]?.try { |value| Base64Url.decode(value.as_s) }
+      # RFC 7518 §6.3.2: "d" is enough for a private key, the CRT values are optional.
+      crt = %w[p q dp dq qi].compact_map { |name| @map[name]?.try { |value| Base64Url.decode(value.as_s) } }
+
       rsa = LibCryptoJose.RSA_new
       raise "RSA_new failed" if rsa.null?
 
-      n_bytes = Base64Url.decode(@map["n"].as_s)
-      e_bytes = Base64Url.decode(@map["e"].as_s)
-
-      n_bn = LibCryptoJose.BN_bin2bn(n_bytes, n_bytes.size, LibCryptoJose::BIGNUM.null)
-      e_bn = LibCryptoJose.BN_bin2bn(e_bytes, e_bytes.size, LibCryptoJose::BIGNUM.null)
-      d_bn = LibCryptoJose::BIGNUM.null
-
-      if d_str = @map["d"]?.try(&.as_s)
-        d_bytes = Base64Url.decode(d_str)
-        d_bn = LibCryptoJose.BN_bin2bn(d_bytes, d_bytes.size, LibCryptoJose::BIGNUM.null)
-      end
+      n_bn = bytes_to_bn(n_bytes)
+      e_bn = bytes_to_bn(e_bytes)
+      d_bn = d_bytes ? bytes_to_bn(d_bytes) : LibCryptoJose::BIGNUM.null
 
       ret = LibCryptoJose.RSA_set0_key(rsa, n_bn, e_bn, d_bn)
       raise "RSA_set0_key failed" unless ret == 1
 
-      if private?
-        p_bytes = Base64Url.decode(@map["p"].as_s)
-        q_bytes = Base64Url.decode(@map["q"].as_s)
-        dp_bytes = Base64Url.decode(@map["dp"].as_s)
-        dq_bytes = Base64Url.decode(@map["dq"].as_s)
-        qi_bytes = Base64Url.decode(@map["qi"].as_s)
-
-        p_bn = LibCryptoJose.BN_bin2bn(p_bytes, p_bytes.size, LibCryptoJose::BIGNUM.null)
-        q_bn = LibCryptoJose.BN_bin2bn(q_bytes, q_bytes.size, LibCryptoJose::BIGNUM.null)
-        dp_bn = LibCryptoJose.BN_bin2bn(dp_bytes, dp_bytes.size, LibCryptoJose::BIGNUM.null)
-        dq_bn = LibCryptoJose.BN_bin2bn(dq_bytes, dq_bytes.size, LibCryptoJose::BIGNUM.null)
-        qi_bn = LibCryptoJose.BN_bin2bn(qi_bytes, qi_bytes.size, LibCryptoJose::BIGNUM.null)
-
-        LibCryptoJose.RSA_set0_factors(rsa, p_bn, q_bn)
-        LibCryptoJose.RSA_set0_crt_params(rsa, dp_bn, dq_bn, qi_bn)
+      if d_bytes && crt.size == 5
+        LibCryptoJose.RSA_set0_factors(rsa, bytes_to_bn(crt[0]), bytes_to_bn(crt[1]))
+        LibCryptoJose.RSA_set0_crt_params(rsa, bytes_to_bn(crt[2]), bytes_to_bn(crt[3]), bytes_to_bn(crt[4]))
       end
 
       rsa
@@ -447,6 +435,10 @@ module JOSE
     end
 
     # ── Private helpers ───────────────────────────────────────────────────────
+
+    private def bytes_to_bn(bytes : Bytes) : LibCryptoJose::BIGNUM
+      LibCryptoJose.BN_bin2bn(bytes, bytes.size, LibCryptoJose::BIGNUM.null)
+    end
 
     private def ec_to_pem : String
       key = private? ? ec_private_key : ec_public_key

@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `header_overrides`.
 - `zip: DEF` was announced in the header but not applied when encrypting with a
   password, and ignored when decrypting.
+- RSA private keys without the optional CRT members (`p`, `q`, `dp`, `dq`, `qi`)
+  raised `KeyError` on use.
+- An EC key was leaked for every invalid point, e.g. a bogus `epk` in a JWE.
 
 ## [1.3.3] - 2026-10-11
 
