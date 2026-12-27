@@ -437,10 +437,12 @@ module JOSE
       raise "ECDSA_SIG_set0 failed" unless ret == 1
 
       begin
-        der_ptr = Pointer(UInt8).null
-        der_len = LibCryptoJose.i2d_ECDSA_SIG(sig, pointerof(der_ptr))
+        der_len = LibCryptoJose.i2d_ECDSA_SIG(sig, Pointer(Pointer(UInt8)).null)
         raise "i2d_ECDSA_SIG failed" if der_len <= 0
-        Bytes.new(der_ptr, der_len).dup
+        der = Bytes.new(der_len)
+        der_ptr = der.to_unsafe
+        LibCryptoJose.i2d_ECDSA_SIG(sig, pointerof(der_ptr))
+        der
       ensure
         LibCryptoJose.ECDSA_SIG_free(sig)
       end

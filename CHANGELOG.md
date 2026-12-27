@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Failed verifications and decryptions, and `JWK.from_pem`, left errors in OpenSSL's
   per-thread queue, which made the end of an unrelated TLS connection raise
   `OpenSSL::SSL::Error`.
+- Every `ES*` verification leaked the DER-encoded signature.
 
 ## [1.3.3] - 2026-10-11
 
