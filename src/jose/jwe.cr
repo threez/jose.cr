@@ -136,6 +136,7 @@ module JOSE
       # General form has a "recipients" array; flattened form is a single entry.
       entries = parsed["recipients"]?.try(&.as_a.map(&.as_h)) || [parsed]
 
+      failure : Exception? = nil
       entries.each do |entry|
         per_h = entry["header"]?.try(&.as_h)
         ek_b64 = entry["encrypted_key"]?.try(&.as_s) || ""
@@ -159,12 +160,18 @@ module JOSE
           next
         end
 
-        plaintext = enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+        # RSA1_5 only detects a foreign recipient here, so keep trying the others.
+        plaintext = begin
+          enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+        rescue ex
+          failure ||= ex
+          next
+        end
         plaintext = deflate_decompress(plaintext) if merged["zip"]?.try(&.as_s) == "DEF"
         return String.new(plaintext)
       end
 
-      raise ArgumentError.new("No matching recipient in JWE JSON")
+      raise failure || ArgumentError.new("No matching recipient in JWE JSON")
     end
 
     # Encrypts *plain_text* using a PBES2 password-based key-wrap algorithm.
@@ -463,9 +470,26 @@ module JOSE
       when "RSA-OAEP-256"
         rsa_decrypt(jwk, encrypted_key, :oaep_sha256)
       when "RSA1_5"
-        rsa_decrypt(jwk, encrypted_key, :pkcs1)
+        rsa1_5_unwrap(jwk, encrypted_key, cek_len)
       else
         raise ArgumentError.new("Unsupported JWE alg: #{alg}")
+      end
+    end
+
+    # RFC 7516 §11.5: a decryption failure must be indistinguishable from a wrong
+    # key (padding oracle), so continue with a random CEK and let the
+    # authentication tag check fail instead.
+    private def self.rsa1_5_unwrap(jwk : JWK, encrypted_key : Bytes, cek_len : Int32) : Bytes
+      fallback = Random::Secure.random_bytes(cek_len)
+      raise ArgumentError.new("RSA1_5 requires a private RSA key") unless jwk.kty == "RSA" && jwk.private?
+      rsa = jwk.rsa_raw_key
+      begin
+        cek = JWA::RSA_KW.decrypt(rsa, encrypted_key, :pkcs1)
+        cek.size == cek_len ? cek : fallback
+      rescue
+        fallback
+      ensure
+        LibCryptoJose.RSA_free(rsa)
       end
     end
 

@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including the secret `k`, so publishing the result as `jwks.json` (as the README
   shows) leaked the key. **Rotate any `oct` key published that way.**
 - `JWK#to_public` also removes `oth` (additional primes of multi-prime RSA keys).
+- `RSA1_5` decryption no longer reveals whether the PKCS#1 v1.5 padding was valid
+  (RFC 7516 §11.5): a bad `encrypted_key` now fails the same way as a bad tag.
 
 ### Fixed
 
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of raising. Claims are only evaluated once the signature is valid.
 - `exp`, `nbf` and `iat` with a fractional part (allowed by RFC 7519 §2) no longer
   raise `TypeCastError`.
+- `JWE.json_decrypt` tries the remaining recipients when an `RSA1_5` entry was meant
+  for somebody else.
 
 ## [1.3.3] - 2026-10-11
 

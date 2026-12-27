@@ -336,4 +336,32 @@ describe JOSE::JWE do
       expect_raises(ArgumentError, /tag must be 16 bytes/) { JOSE::JWE.block_decrypt(jwk, parts.join('.')) }
     end
   end
+
+  describe "RSA1_5 (RFC 7516 §11.5)" do
+    overrides = JSON.parse(%({"alg":"RSA1_5","enc":"A128GCM"})).as_h
+
+    it "reports a corrupt encrypted_key exactly like a wrong tag" do
+      jwk = generate_rsa_jwk
+      parts = JOSE::JWE.block_encrypt(jwk, "secret", overrides).compact.split('.')
+      key = JOSE::Base64Url.decode(parts[1])
+      wrong_size = JOSE::JWE.block_encrypt(jwk, "secret", overrides.merge({"enc" => JSON::Any.new("A256GCM")}))
+      corrupt = 4.times.map { |i| JOSE::Base64Url.encode(key.dup.tap { |k| k[100 + i] ^= 1_u8 }) }.to_a
+      (corrupt << wrong_size.compact.split('.')[1]).each do |encrypted_key|
+        token = [parts[0], encrypted_key, parts[2], parts[3], parts[4]].join('.')
+        expect_raises(Exception, "AES-GCM tag verification failed") { JOSE::JWE.block_decrypt(jwk, token) }
+      end
+    end
+
+    it "json_decrypt tries the remaining recipients" do
+      mine = generate_rsa_jwk
+      parts = JOSE::JWE.block_encrypt(mine, "for me", overrides).compact.split('.')
+      foreign = JOSE::JWE.block_encrypt(generate_rsa_jwk, "x", overrides).compact.split('.')[1]
+      json = {
+        "protected" => parts[0],
+        "recipients" => [{"encrypted_key" => foreign}, {"encrypted_key" => parts[1]}],
+        "iv" => parts[2], "ciphertext" => parts[3], "tag" => parts[4],
+      }.to_json
+      JOSE::JWE.json_decrypt(mine, json).should eq("for me")
+    end
+  end
 end
