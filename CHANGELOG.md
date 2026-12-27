@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+### Security
+
+- `EdDSA` signatures were never actually checked: `JWS.verify`, `JWT.verify` and
+  `JWT.verify_strict` reported *valid* for any well-formed 64-byte signature, so
+  tokens could be forged. **Upgrade if you verify with Ed25519 (`OKP`) keys.**
+
 ## [1.3.3] - 2026-10-11
 
 ### Changed

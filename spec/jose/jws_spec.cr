@@ -336,4 +336,23 @@ describe JOSE::JWS do
       claims["iss"].as_s.should eq("joe")
     end
   end
+
+  it "EdDSA verify rejects a tampered payload and a foreign signature" do
+    jwk = JOSE::JWK.generate_key_okp
+    header, _, sig = JOSE::JWS.sign(jwk, "original").compact.split('.')
+    tampered = "#{header}.#{JOSE::Base64Url.encode("tampered".to_slice)}.#{sig}"
+    JOSE::JWS.verify(jwk, tampered).should eq({false, "tampered"})
+
+    other = JOSE::JWS.sign(JOSE::JWK.generate_key_okp, "original")
+    JOSE::JWS.verify(jwk, other).should eq({false, "original"})
+  end
+
+  it "EdDSA verify returns false for a signature with an out-of-range scalar" do
+    jwk = JOSE::JWK.generate_key_okp
+    header, payload, sig = JOSE::JWS.sign(jwk, "original").compact.split('.')
+    bytes = JOSE::Base64Url.decode(sig)
+    bytes[32, 32].fill(0xff_u8)
+    valid, _ = JOSE::JWS.verify(jwk, "#{header}.#{payload}.#{JOSE::Base64Url.encode(bytes)}")
+    valid.should be_false
+  end
 end

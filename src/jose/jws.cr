@@ -583,10 +583,11 @@ module JOSE
 
     private def self.edsa_verify(jwk : JWK, input : Bytes, sig : Bytes) : Bool
       verify_key = jwk.ed25519_verify_key
-      verify_key.verify(sig, input)
-      true
-    rescue Ed25519::VerifyError
-      false
+      begin
+        verify_key.verify(sig, input)
+      rescue Ed25519::VerifyError | ArgumentError # malformed R / s out of range
+        false
+      end
     end
   end
 end
