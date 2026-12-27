@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-thread queue, which made the end of an unrelated TLS connection raise
   `OpenSSL::SSL::Error`.
 - Every `ES*` verification leaked the DER-encoded signature.
+- `PS256`/`PS384`/`PS512` with OpenSSL before 3.0: the control command for the salt
+  length was wrong, so the salt did not have the digest's size (RFC 7518 §3.5).
 
 ## [1.3.3] - 2026-10-11
 
