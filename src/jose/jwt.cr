@@ -89,7 +89,12 @@ module JOSE
         def {{ name }} : {{ raw_type }}
           raw = @fields[{{ key }}]?
           {% if nullable %}return nil if raw.nil?{% end %}
-          Time.unix(raw.not_nil!.as_i64)
+          # RFC 7519 §2: a NumericDate may have a fractional part.
+          if float = raw.not_nil!.as_f?
+            Time.unix(float.floor.to_i64) + (float - float.floor).seconds
+          else
+            Time.unix(raw.not_nil!.as_i64)
+          end
         end
 
         def {{ name }}=(value : {{ raw_type }})
@@ -316,11 +321,16 @@ module JOSE
                            aud : (String | Array(String))? = nil,
                            typ : String? = nil,
                            validate_claims : Bool = true) : {Bool, JWT, Hash(String, JSON::Any)}
-      valid, jwt, header = verify(jwk, signed)
+      compact = signed.is_a?(SignedBinary) ? signed.compact : signed
+      raise ArgumentError.new("Invalid compact JWS") unless compact.count('.') == 2
 
-      # §3.1 — algorithm allowlist
-      alg = header["alg"]?.try(&.as_s)
-      valid = false unless alg && allowed_algs.includes?(alg)
+      # §3.1 — algorithm allowlist, enforced before any key is used
+      header = peek_protected(compact)
+      alg = header["alg"]?.try(&.as_s?)
+      return {false, peek_payload(compact), header} unless alg && allowed_algs.includes?(alg)
+
+      valid, jwt, header = verify(jwk, compact)
+      return {false, jwt, header} unless valid
 
       # §3.11 — explicit typing
       if typ

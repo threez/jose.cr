@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key's curve is refused (RFC 7518 §3.4).
 - `JWS.verify` returns `false` instead of raising `KeyError`/`ArgumentError` when
   the token's `alg` does not fit the key type.
+- `JWT.verify_strict` checks the algorithm allowlist before touching the key and
+  returns `false` for `alg: none` and other unsupported algorithms, as documented,
+  instead of raising. Claims are only evaluated once the signature is valid.
+- `exp`, `nbf` and `iat` with a fractional part (allowed by RFC 7519 §2) no longer
+  raise `TypeCastError`.
 
 ## [1.3.3] - 2026-10-11
 
