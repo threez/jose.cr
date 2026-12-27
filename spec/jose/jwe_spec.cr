@@ -315,4 +315,15 @@ describe JOSE::JWE do
       decrypted.should eq("The true sign of intelligence is not knowledge but imagination.")
     end
   end
+
+  it "rejects unknown critical extensions (RFC 7516 §4.1.13)" do
+    jwk = generate_oct_jwk(32)
+    overrides = JSON.parse(%({"crit":["ext"],"ext":1})).as_h
+    expect_raises(ArgumentError, /critical/) do
+      JOSE::JWE.block_decrypt(jwk, JOSE::JWE.block_encrypt(jwk, "x", overrides))
+    end
+    expect_raises(ArgumentError, /critical/) do
+      JOSE::JWE.json_decrypt(jwk, JOSE::JWE.json_encrypt(jwk, "x", overrides))
+    end
+  end
 end

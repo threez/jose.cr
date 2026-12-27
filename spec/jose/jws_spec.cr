@@ -355,4 +355,26 @@ describe JOSE::JWS do
     valid, _ = JOSE::JWS.verify(jwk, "#{header}.#{payload}.#{JOSE::Base64Url.encode(bytes)}")
     valid.should be_false
   end
+
+  describe "crit header (RFC 7515 §4.1.11)" do
+    jwk = generate_oct_jwk(32)
+
+    it "rejects unknown critical extensions" do
+      overrides = JSON.parse(%({"crit":["http://example.invalid/exp"],"http://example.invalid/exp":1})).as_h
+      JOSE::JWS.verify(jwk, JOSE::JWS.sign(jwk, "x", overrides))[0].should be_false
+      JOSE::JWS.verify_json(jwk, JOSE::JWS.sign_json(jwk, "x", overrides))[0].should be_false
+    end
+
+    it "rejects malformed crit values and names missing from the header" do
+      [%({"crit":[]}), %({"crit":"b64"}), %({"crit":["b64"]})].each do |json|
+        signed = JOSE::JWS.sign(jwk, "x", JSON.parse(json).as_h)
+        JOSE::JWS.verify(jwk, signed)[0].should be_false
+      end
+    end
+
+    it "rejects crit in the unprotected header" do
+      unprotected = JSON.parse(%({"crit":["b64"],"b64":false})).as_h
+      JOSE::JWS.verify_json(jwk, JOSE::JWS.sign_json(jwk, "x", unprotected: unprotected))[0].should be_false
+    end
+  end
 end

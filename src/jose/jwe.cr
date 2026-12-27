@@ -146,6 +146,7 @@ module JOSE
         per_h.try { |hdr| hdr.each { |key, val| merged[key] = val } }
         unprotected_h.try { |hdr| hdr.each { |key, val| merged[key] = val } }
         protected_h.each { |key, val| merged[key] = val }
+        check_crit(merged)
 
         alg = merged["alg"]?.try(&.as_s)
         enc = merged["enc"]?.try(&.as_s)
@@ -379,8 +380,14 @@ module JOSE
       ciphertext = Base64Url.decode(parts[3])
       tag = Base64Url.decode(parts[4])
       header = JSON.parse(String.new(Base64Url.decode(protected_b64))).as_h
+      check_crit(header)
 
       {protected_b64, encrypted_key, iv, ciphertext, tag, header}
+    end
+
+    # RFC 7516 §4.1.13 — no critical extensions are supported.
+    private def self.check_crit(header : Hash(String, JSON::Any)) : Nil
+      raise ArgumentError.new("Unsupported critical JWE header") unless Crit.understood?(header, [] of String)
     end
 
     private def self.resolve_alg_enc(jwk : JWK, overrides : Hash(String, JSON::Any)?) : {String, String}

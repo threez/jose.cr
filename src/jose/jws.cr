@@ -12,6 +12,9 @@ module JOSE
   # Algorithm defaults inferred from key type when not provided:
   # EC → `"ES256"`, RSA → `"RS256"`, oct → `"HS256"`, OKP → `"EdDSA"`.
   module JWS
+    # Header extensions this implementation processes when listed in `"crit"`.
+    private CRIT_UNDERSTOOD = ["b64"]
+
     # Signs *plain_text* with *jwk* and returns a compact `SignedBinary`.
     #
     # The algorithm is taken from `header_overrides["alg"]` when present;
@@ -88,6 +91,9 @@ module JOSE
         return {false, payload}
       end
 
+      # RFC 7515 §4.1.11 — extensions we do not understand make the JWS invalid.
+      return {false, payload} unless Crit.understood?(header, CRIT_UNDERSTOOD)
+
       valid = verify_signature(jwk, alg, signing_input.to_slice, sig)
       {valid, payload}
     end
@@ -161,6 +167,11 @@ module JOSE
 
         b64 = protected_h["b64"]?.try(&.as_bool) != false
         last_b64 = b64
+
+        # RFC 7515 §4.1.11 — "crit" must be integrity protected and understood.
+        next if unprotected_h.try(&.has_key?("crit"))
+        next unless Crit.understood?(protected_h, CRIT_UNDERSTOOD)
+
         payload = b64 ? String.new(Base64Url.decode(payload_raw)) : payload_raw
         signing_input = "#{protected_b64}.#{payload_raw}"
         valid = begin

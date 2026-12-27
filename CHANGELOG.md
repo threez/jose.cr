@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EdDSA` signatures were never actually checked: `JWS.verify`, `JWT.verify` and
   `JWT.verify_strict` reported *valid* for any well-formed 64-byte signature, so
   tokens could be forged. **Upgrade if you verify with Ed25519 (`OKP`) keys.**
+- Tokens with a `crit` header naming an extension this library does not implement
+  are now rejected (RFC 7515 §4.1.11, RFC 7516 §4.1.13) instead of being accepted
+  with the extension ignored. Only `b64` (JWS) is understood.
 
 ## [1.3.3] - 2026-10-11
 
