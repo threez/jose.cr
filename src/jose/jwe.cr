@@ -39,7 +39,7 @@ module JOSE
       cek_len, iv_len = enc_params(enc)
 
       # ── Generate CEK and encrypted_key ────────────────────────────────────
-      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len)
+      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
       # ── Build protected header ─────────────────────────────────────────────
       kid = jwk["kid"]?.try(&.as_s)
@@ -87,7 +87,7 @@ module JOSE
       zip = header_overrides.try(&.["zip"]?.try(&.as_s))
       cek_len, iv_len = enc_params(enc)
 
-      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len)
+      cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
       kid = jwk["kid"]?.try(&.as_s)
       protected_b64 = build_protected_header(alg, enc, zip, kid, epk_json, gcmkw, header_overrides)
@@ -277,6 +277,7 @@ module JOSE
 
     private def self.generate_cek(
       jwk : JWK, alg : String, enc : String, cek_len : Int32,
+      header_overrides : Hash(String, JSON::Any)?,
     ) : {Bytes, Bytes, Hash(String, JSON::Any)?, {Bytes, Bytes}?}
       cek : Bytes
       encrypted_key = Bytes.empty
@@ -297,13 +298,13 @@ module JOSE
       when "ECDH-ES"
         # RFC 7518 §4.6.2: for direct key agreement the ConcatKDF algorithm ID
         # is the "enc" value, not the "alg" value.
-        cek, epk_json = ecdh_es_derive(jwk, enc, enc, cek_len * 8)
+        cek, epk_json = ecdh_es_derive(jwk, enc, cek_len * 8, header_overrides)
       when "ECDH-ES+A128KW", "ECDH-ES+A192KW", "ECDH-ES+A256KW"
         kw_alg = alg[8..] # "A128KW" etc.
         kw_key_len = kw_alg_key_len(kw_alg)
         # RFC 7518 §4.6.2: for key wrapping, the ConcatKDF algorithm ID is the
         # full "alg" value (e.g. "ECDH-ES+A128KW"), not the stripped KW portion.
-        derived, epk_json = ecdh_es_derive(jwk, alg, enc, kw_key_len * 8)
+        derived, epk_json = ecdh_es_derive(jwk, alg, kw_key_len * 8, header_overrides)
         cek = Random::Secure.random_bytes(cek_len)
         encrypted_key = JWA::AES_KW.wrap(derived, cek)
       when "RSA-OAEP"
@@ -494,8 +495,8 @@ module JOSE
     end
 
     # Returns {cek, epk_json_map} for ECDH-ES alg variants (encryption side).
-    private def self.ecdh_es_derive(jwk : JWK, alg : String, enc : String,
-                                    key_bits : Int32) : {Bytes, Hash(String, JSON::Any)}
+    private def self.ecdh_es_derive(jwk : JWK, alg : String, key_bits : Int32,
+                                    header : Hash(String, JSON::Any)?) : {Bytes, Hash(String, JSON::Any)}
       recipient_pub = jwk.ec_public_key
       begin
         crv = jwk["crv"].as_s
@@ -503,7 +504,7 @@ module JOSE
         ephemeral = JWA::ECDH_ES.generate_ephemeral(nid)
         begin
           shared = JWA::ECDH_ES.compute_shared_secret(ephemeral, recipient_pub)
-          derived = JWA::ECDH_ES.derive_key(shared, alg, key_bits)
+          derived = JWA::ECDH_ES.derive_key(shared, alg, key_bits, party_info(header, "apu"), party_info(header, "apv"))
 
           pub_bytes = JWA::ECDH_ES.public_key_bytes(ephemeral)
           field_size = JWA::ECDH_ES.ec_field_size(ephemeral)
@@ -536,13 +537,18 @@ module JOSE
         recipient_priv = jwk.ec_private_key
         begin
           shared = JWA::ECDH_ES.compute_shared_secret(recipient_priv, ephemeral_pub)
-          JWA::ECDH_ES.derive_key(shared, alg, key_bits)
+          JWA::ECDH_ES.derive_key(shared, alg, key_bits, party_info(header, "apu"), party_info(header, "apv"))
         ensure
           LibCrypto.ec_key_free(recipient_priv)
         end
       ensure
         LibCrypto.ec_key_free(ephemeral_pub)
       end
+    end
+
+    # Decodes the PartyUInfo / PartyVInfo header (RFC 7518 §4.6.1.2, §4.6.1.3).
+    private def self.party_info(header : Hash(String, JSON::Any)?, name : String) : Bytes
+      header.try(&.[name]?).try { |value| Base64Url.decode(value.as_s) } || Bytes.empty
     end
 
     private def self.enc_encrypt(enc : String, cek : Bytes, iv : Bytes,

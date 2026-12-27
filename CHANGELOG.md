@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raise `TypeCastError`.
 - `JWE.json_decrypt` tries the remaining recipients when an `RSA1_5` entry was meant
   for somebody else.
+- `ECDH-ES` with `A192CBC-HS384` or `A256CBC-HS512` raised `IndexError`; the Concat
+  KDF now runs as many rounds as the key needs.
+- `apu` / `apv` headers are part of the `ECDH-ES` key derivation (RFC 7518 §4.6.2).
+  They were ignored, so tokens using them could not be exchanged with other
+  implementations. Tokens written with `apu`/`apv` by earlier versions of this
+  library cannot be decrypted any more.
 
 ## [1.3.3] - 2026-10-11
 

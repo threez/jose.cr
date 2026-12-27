@@ -364,4 +364,29 @@ describe JOSE::JWE do
       JOSE::JWE.json_decrypt(mine, json).should eq("for me")
     end
   end
+
+  describe "ECDH-ES key derivation (RFC 7518 §4.6)" do
+    it "derives keys longer than one SHA-256 block (direct agreement)" do
+      jwk = JOSE::JWK.generate_key_ec
+      %w[A192CBC-HS384 A256CBC-HS512].each do |enc|
+        overrides = JSON.parse({"alg" => "ECDH-ES", "enc" => enc}.to_json).as_h
+        jwk.block_decrypt(jwk.block_encrypt("hello", overrides)).should eq("hello")
+      end
+    end
+
+    it "honours apu and apv (RFC 7518 Appendix C)" do
+      bob = JOSE::JWK.from_binary(%({"kty":"EC","crv":"P-256","x":"weNJy2HscCSM6AEDTDg04biOvhFhyyWvOHQfeF_PxMQ","y":"e8lnCO-AlStT-NJVX-crhB7QRYhiix03illJOVAOyck","d":"VEmDZpDXXK8p8N0Cndsxs924q6nS1RXFASRl6BfUqdw"}))
+      header = %({"alg":"ECDH-ES","enc":"A128GCM","apu":"QWxpY2U","apv":"Qm9i","epk":{"kty":"EC","crv":"P-256","x":"gI0GAILBdu7T53akrFmMyGcsF3n5dO7MmwNBHKW5SV0","y":"SLW_xSffzlPWrHEVI30DHM_4egVwt3NQqeUD7nMFpps"}})
+      protected_b64 = JOSE::Base64Url.encode(header.to_slice)
+      # Content encrypted under the derived key published in the appendix.
+      cek = JOSE::Base64Url.decode("VqqN6vgjbSBcIijNcacQGg")
+      iv = Bytes.new(12, 7_u8)
+      ciphertext, tag = JOSE::JWA::AES_GCM.encrypt(cek, iv, "hi bob".to_slice, protected_b64.to_slice)
+      token = [protected_b64, "", JOSE::Base64Url.encode(iv), JOSE::Base64Url.encode(ciphertext), JOSE::Base64Url.encode(tag)].join('.')
+      bob.block_decrypt(token).should eq("hi bob")
+
+      overrides = JSON.parse(%({"alg":"ECDH-ES+A128KW","apu":"QWxpY2U","apv":"Qm9i"})).as_h
+      bob.block_decrypt(bob.block_encrypt("hi", overrides)).should eq("hi")
+    end
+  end
 end
