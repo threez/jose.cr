@@ -116,7 +116,6 @@ module JOSE
       b64 = header_overrides.try { |hdrs| hdrs["b64"]? }.try(&.raw) != false
 
       unless b64
-        raise ArgumentError.new("Unencoded JWS payload must not contain '.' (RFC 7797 §7)") if plain_text.includes?('.')
         existing_crit = header["crit"]?.try(&.as_a.map(&.as_s)) || [] of String
         unless existing_crit.includes?("b64")
           header["crit"] = JSON::Any.new((existing_crit + ["b64"]).map { |str| JSON::Any.new(str) })

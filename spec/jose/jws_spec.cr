@@ -403,4 +403,11 @@ describe JOSE::JWS do
     JOSE::JWS.verify(ec, oct.sign("x"))[0].should be_false
     JOSE::JWS.verify(oct, ec.sign("x"))[0].should be_false
   end
+
+  it "signs the detached RFC 7797 §4.2 example" do
+    jwk = JOSE::JWK.from_binary(%q({"kty":"oct","k":"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"}))
+    token = JOSE::JWS.sign_detached(jwk, "$.02", {"b64" => JSON::Any.new(false)})
+    token.should eq("eyJhbGciOiJIUzI1NiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19..A5dxf2s96_n5FLueVuW1Z_vh161FwXZC4YLPff6dmDY")
+    JOSE::JWS.verify_detached(jwk, token, "$.02").should eq({true, "$.02"})
+  end
 end

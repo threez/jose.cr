@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RSA private keys without the optional CRT members (`p`, `q`, `dp`, `dq`, `qi`)
   raised `KeyError` on use.
 - An EC key was leaked for every invalid point, e.g. a bogus `epk` in a JWE.
+- `JWS.sign_detached` with `b64: false` accepts payloads containing `.`; only
+  attached compact payloads are restricted (RFC 7797 §5.2).
 
 ## [1.3.3] - 2026-10-11
 
