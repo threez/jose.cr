@@ -10,7 +10,7 @@ module JOSE
   # - *RSASSA-PKCS#1.5 (RSA keys):* `RS256`, `RS384`, `RS512`
   #
   # Algorithm defaults inferred from key type when not provided:
-  # EC → `"ES256"`, RSA → `"RS256"`, oct → `"HS256"`, OKP → `"EdDSA"`.
+  # EC → `"ES256"` / `"ES384"` / `"ES512"` depending on the curve, RSA → `"RS256"`, oct → `"HS256"`, OKP → `"EdDSA"`.
   module JWS
     # Header extensions this implementation processes when listed in `"crit"`.
     private CRIT_UNDERSTOOD = ["b64"]
@@ -256,7 +256,12 @@ module JOSE
 
     private def self.default_alg(jwk : JWK) : String
       case jwk.kty
-      when "EC"  then "ES256"
+      when "EC"
+        case jwk["crv"]?.try(&.as_s)
+        when "P-384" then "ES384"
+        when "P-521" then "ES512"
+        else              "ES256"
+        end
       when "RSA" then "RS256"
       when "oct" then "HS256"
       when "OKP" then "EdDSA"
@@ -283,6 +288,14 @@ module JOSE
     end
 
     private def self.verify_signature(jwk : JWK, alg : String, input : Bytes, sig : Bytes) : Bool
+      # A supported algorithm that does not fit the key type can never verify.
+      case alg[0, 2]
+      when "HS"       then return false unless jwk.kty == "oct"
+      when "ES"       then return false unless jwk.kty == "EC"
+      when "RS", "PS" then return false unless jwk.kty == "RSA"
+      when "Ed"       then return false unless jwk.kty == "OKP"
+      end
+
       case alg
       when "HS256"
         expected = OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA256, jwk.key_bytes, input)
@@ -318,6 +331,7 @@ module JOSE
     # ── ECDSA ─────────────────────────────────────────────────────────────────
 
     private def self.ecdsa_sign(jwk : JWK, alg : String, input : Bytes) : Bytes
+      raise ArgumentError.new("#{alg} requires a #{ecdsa_crv(alg)} key") unless ecdsa_key?(jwk, alg)
       coord_size = ecdsa_coord_size(alg)
       md = ecdsa_md(alg)
 
@@ -352,6 +366,7 @@ module JOSE
     end
 
     private def self.ecdsa_verify(jwk : JWK, alg : String, input : Bytes, raw_sig : Bytes) : Bool
+      return false unless ecdsa_key?(jwk, alg)
       coord_size = ecdsa_coord_size(alg)
       return false if raw_sig.size != 2 * coord_size
       md = ecdsa_md(alg)
@@ -426,6 +441,20 @@ module JOSE
         Bytes.new(der_ptr, der_len).dup
       ensure
         LibCryptoJose.ECDSA_SIG_free(sig)
+      end
+    end
+
+    # RFC 7518 §3.4 binds every ES* algorithm to exactly one curve.
+    private def self.ecdsa_key?(jwk : JWK, alg : String) : Bool
+      (jwk["crv"]?.try(&.as_s) || "P-256") == ecdsa_crv(alg)
+    end
+
+    private def self.ecdsa_crv(alg : String) : String
+      case alg
+      when "ES256" then "P-256"
+      when "ES384" then "P-384"
+      when "ES512" then "P-521"
+      else              raise ArgumentError.new("Unknown ECDSA alg: #{alg}")
       end
     end
 

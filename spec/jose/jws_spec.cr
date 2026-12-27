@@ -377,4 +377,30 @@ describe JOSE::JWS do
       JOSE::JWS.verify_json(jwk, JOSE::JWS.sign_json(jwk, "x", unprotected: unprotected))[0].should be_false
     end
   end
+
+  it "infers the ECDSA algorithm from the curve" do
+    {"P-256" => "ES256", "P-384" => "ES384", "P-521" => "ES512"}.each do |crv, alg|
+      jwk = JOSE::JWK.generate_key_ec(crv: crv)
+      signed = jwk.sign("hello")
+      signed.peek_protected["alg"].as_s.should eq(alg)
+      jwk.verify(signed).should eq({true, "hello"})
+    end
+  end
+
+  it "refuses to sign with an ECDSA algorithm that does not match the curve" do
+    jwk = JOSE::JWK.generate_key_ec(crv: "P-384")
+    expect_raises(ArgumentError, /ES256 requires a P-256 key/) do
+      JOSE::JWS.sign(jwk, "hello", {"alg" => JSON::Any.new("ES256")})
+    end
+  end
+
+  it "verify returns false when alg does not fit the key type" do
+    rsa = generate_rsa_jwk.to_public
+    ec = JOSE::JWK.generate_key_ec
+    oct = generate_oct_jwk(32)
+    JOSE::JWS.verify(rsa, oct.sign("x"))[0].should be_false
+    JOSE::JWS.verify(rsa, ec.sign("x"))[0].should be_false
+    JOSE::JWS.verify(ec, oct.sign("x"))[0].should be_false
+    JOSE::JWS.verify(oct, ec.sign("x"))[0].should be_false
+  end
 end

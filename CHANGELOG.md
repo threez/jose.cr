@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a 12-byte IV. A tag truncated to one byte was accepted before, so a modified
   ciphertext could be forged in about 256 attempts.
 
+### Fixed
+
+- Signing with a P-384 or P-521 key without an explicit `alg` picked `ES256`,
+  wrote outside the signature buffer and returned a corrupt signature. The
+  algorithm now follows the curve, and an `ES*` algorithm that does not match the
+  key's curve is refused (RFC 7518 §3.4).
+- `JWS.verify` returns `false` instead of raising `KeyError`/`ArgumentError` when
+  the token's `alg` does not fit the key type.
+
 ## [1.3.3] - 2026-10-11
 
 ### Changed
