@@ -345,7 +345,7 @@ describe JOSE::JWE do
       parts = JOSE::JWE.block_encrypt(jwk, "secret", overrides).compact.split('.')
       key = JOSE::Base64Url.decode(parts[1])
       wrong_size = JOSE::JWE.block_encrypt(jwk, "secret", overrides.merge({"enc" => JSON::Any.new("A256GCM")}))
-      corrupt = 4.times.map { |i| JOSE::Base64Url.encode(key.dup.tap { |k| k[100 + i] ^= 1_u8 }) }.to_a
+      corrupt = Array.new(4) { |i| JOSE::Base64Url.encode(key.dup.tap { |k| k[100 + i] ^= 1_u8 }) }
       (corrupt << wrong_size.compact.split('.')[1]).each do |encrypted_key|
         token = [parts[0], encrypted_key, parts[2], parts[3], parts[4]].join('.')
         expect_raises(Exception, "AES-GCM tag verification failed") { JOSE::JWE.block_decrypt(jwk, token) }

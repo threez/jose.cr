@@ -179,7 +179,7 @@ module JOSE
         return String.new(plaintext)
       end
 
-      raise failure || ArgumentError.new("No matching recipient in JWE JSON")
+      raise(failure || ArgumentError.new("No matching recipient in JWE JSON"))
     end
 
     # Encrypts *plain_text* using a PBES2 password-based key-wrap algorithm.

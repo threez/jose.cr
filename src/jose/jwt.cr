@@ -337,19 +337,7 @@ module JOSE
         valid = false unless header["typ"]?.try(&.as_s) == typ
       end
 
-      # §3.3 — time-claim validation (exp / nbf)
-      if validate_claims
-        valid = false if jwt.expired?
-        valid = false if jwt.not_yet_valid?
-      end
-
-      # §3.8 — issuer
-      if iss
-        valid = false unless jwt.iss == iss
-      end
-
-      # §3.9 — audience
-      valid = false if aud && !aud_match?(jwt.aud, aud)
+      valid = false unless claims_valid?(jwt, iss, aud, validate_claims)
 
       {valid, jwt, header}
     end
@@ -394,6 +382,17 @@ module JOSE
     end
 
     # ── Private helpers ──────────────────────────────────────────────────────
+
+    private def self.claims_valid?(jwt : JWT, iss : String?, aud : (String | Array(String))?,
+                                   validate_time : Bool) : Bool
+      # §3.3 — time-claim validation (exp / nbf)
+      return false if validate_time && !jwt.valid_at?
+      # §3.8 — issuer
+      return false if iss && jwt.iss != iss
+      # §3.9 — audience
+      return false if aud && !aud_match?(jwt.aud, aud)
+      true
+    end
 
     # Returns `true` when *jwt_aud* contains at least one value from *expected*.
     private def self.aud_match?(jwt_aud : (String | Array(String))?,
