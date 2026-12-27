@@ -116,6 +116,9 @@ module JOSE
         raise ArgumentError.new("Could not parse PEM as EC or RSA key")
       ensure
         LibCrypto.BIO_free(bio) unless bio.null?
+        # Failed attempts leave errors behind that would otherwise be blamed on
+        # the next TLS operation of this thread.
+        LibCryptoJose.ERR_clear_error
       end
     end
 

@@ -316,6 +316,9 @@ module JOSE
       when "EdDSA" then edsa_verify(jwk, input, sig)
       else              raise ArgumentError.new("Unsupported JWS alg: #{alg}")
       end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
     end
 
     # ── HMAC ──────────────────────────────────────────────────────────────────

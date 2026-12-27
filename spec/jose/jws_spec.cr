@@ -410,4 +410,19 @@ describe JOSE::JWS do
     token.should eq("eyJhbGciOiJIUzI1NiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19..A5dxf2s96_n5FLueVuW1Z_vh161FwXZC4YLPff6dmDY")
     JOSE::JWS.verify_detached(jwk, token, "$.02").should eq({true, "$.02"})
   end
+
+  it "leaves no OpenSSL errors behind when verification or decryption fails" do
+    LibCryptoJose.ERR_clear_error
+    rsa = generate_rsa_jwk
+    header, _, sig = rsa.sign("x").compact.split('.')
+    JOSE::JWS.verify(rsa, "#{header}.eQ.#{sig}")[0].should be_false
+    LibCrypto.err_get_error.should eq(0)
+
+    JOSE::JWK.from_pem(JOSE::JWK.generate_key_ec.to_pem).kty.should eq("EC")
+    LibCrypto.err_get_error.should eq(0)
+
+    token = generate_rsa_jwk.block_encrypt("x")
+    expect_raises(Exception) { rsa.block_decrypt(token) }
+    LibCrypto.err_get_error.should eq(0)
+  end
 end

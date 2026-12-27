@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An EC key was leaked for every invalid point, e.g. a bogus `epk` in a JWE.
 - `JWS.sign_detached` with `b64: false` accepts payloads containing `.`; only
   attached compact payloads are restricted (RFC 7797 §5.2).
+- Failed verifications and decryptions, and `JWK.from_pem`, left errors in OpenSSL's
+  per-thread queue, which made the end of an unrelated TLS connection raise
+  `OpenSSL::SSL::Error`.
 
 ## [1.3.3] - 2026-10-11
 

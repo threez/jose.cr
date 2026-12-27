@@ -487,6 +487,9 @@ module JOSE
       else
         raise ArgumentError.new("Unsupported JWE alg: #{alg}")
       end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
     end
 
     # RFC 7516 §11.5: a decryption failure must be indistinguishable from a wrong
@@ -585,6 +588,9 @@ module JOSE
       else
         raise ArgumentError.new("Unsupported enc: #{enc}")
       end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
     end
 
     private def self.rsa_encrypt(jwk : JWK, plaintext : Bytes, mode : Symbol) : Bytes
