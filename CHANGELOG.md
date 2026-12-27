@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They were ignored, so tokens using them could not be exchanged with other
   implementations. Tokens written with `apu`/`apv` by earlier versions of this
   library cannot be decrypted any more.
+- `JWE.block_encrypt` and `JWE.json_encrypt` no longer drop a `kid` given in
+  `header_overrides`.
 
 ## [1.3.3] - 2026-10-11
 

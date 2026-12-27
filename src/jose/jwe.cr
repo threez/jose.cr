@@ -42,7 +42,7 @@ module JOSE
       cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
       # ── Build protected header ─────────────────────────────────────────────
-      kid = jwk["kid"]?.try(&.as_s)
+      kid = (header_overrides.try(&.["kid"]?) || jwk["kid"]?).try(&.as_s)
       protected_header = build_protected_header(alg, enc, zip, kid, epk_json, gcmkw, header_overrides)
 
       # ── Encrypt content ────────────────────────────────────────────────────
@@ -89,7 +89,7 @@ module JOSE
 
       cek, encrypted_key, epk_json, gcmkw = generate_cek(jwk, alg, enc, cek_len, header_overrides)
 
-      kid = jwk["kid"]?.try(&.as_s)
+      kid = (header_overrides.try(&.["kid"]?) || jwk["kid"]?).try(&.as_s)
       protected_b64 = build_protected_header(alg, enc, zip, kid, epk_json, gcmkw, header_overrides)
 
       aad_b64 = aad.try { |bytes| Base64Url.encode(bytes) }

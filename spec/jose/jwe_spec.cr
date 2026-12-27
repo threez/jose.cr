@@ -389,4 +389,13 @@ describe JOSE::JWE do
       bob.block_decrypt(bob.block_encrypt("hi", overrides)).should eq("hi")
     end
   end
+
+  it "uses the kid from header_overrides" do
+    overrides = {"kid" => JSON::Any.new("mine")}
+    jwk = generate_oct_jwk(32)
+    jwk.block_encrypt("x", overrides).peek_protected["kid"].as_s.should eq("mine")
+    jwk.with(kid: "key").block_encrypt("x", overrides).peek_protected["kid"].as_s.should eq("mine")
+    protected_b64 = JSON.parse(JOSE::JWE.json_encrypt(jwk, "x", overrides))["protected"].as_s
+    JOSE::JWE.peek_protected(protected_b64)["kid"].as_s.should eq("mine")
+  end
 end
