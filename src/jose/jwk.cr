@@ -269,9 +269,12 @@ module JOSE
     end
 
     # Returns a copy of this JWK with all private fields removed.
+    #
+    # NOTE: `oct` keys have no public half and are returned unchanged, secret
+    # included. `JWKS#to_public` leaves them out.
     def to_public : JWK
       return self if public?
-      private_fields = %w[d p q dp dq qi]
+      private_fields = %w[d p q dp dq qi oth]
       new_map = @map.reject { |k, _| private_fields.includes?(k) }
       JWK.new(new_map)
     end

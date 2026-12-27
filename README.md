@@ -111,6 +111,7 @@ k2 = k2.with(kid: "enc")
 jwks = JOSE::JWKS.new([k1, k2])
 
 # Publish only public key material (e.g. as /.well-known/jwks.json).
+# Symmetric keys such as k2 have no public half and are left out.
 public_jwks = jwks.to_public
 public_jwks.to_binary  # => {"keys":[...]}
 

@@ -250,4 +250,12 @@ describe JOSE::JWKS do
       public_jwks.keys.each(&.public?.should(be_true))
     end
   end
+
+  it "to_public never publishes symmetric keys" do
+    ec = ec_jwk_with_kid("sig")
+    oct = generate_oct_jwk(32).with(kid: "sym")
+    public_jwks = JOSE::JWKS.new([ec, oct]).to_public
+    public_jwks.keys.map(&.["kid"].as_s).should eq(["sig"])
+    public_jwks.to_binary.should_not contain(oct["k"].as_s)
+  end
 end

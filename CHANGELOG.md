@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AES-GCM decryption (`A*GCM` and `A*GCMKW`) now requires the full 16-byte tag and
   a 12-byte IV. A tag truncated to one byte was accepted before, so a modified
   ciphertext could be forged in about 256 attempts.
+- `JWKS#to_public` leaves out symmetric (`oct`) keys. It used to copy them
+  including the secret `k`, so publishing the result as `jwks.json` (as the README
+  shows) leaked the key. **Rotate any `oct` key published that way.**
+- `JWK#to_public` also removes `oth` (additional primes of multi-prime RSA keys).
 
 ### Fixed
 

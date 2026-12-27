@@ -272,4 +272,9 @@ describe JOSE::JWK do
       pub["qi"]?.should be_nil
     end
   end
+
+  it "to_public strips the additional primes of multi-prime RSA keys" do
+    map = generate_rsa_jwk.map.merge({"oth" => JSON.parse(%([{"r":"AQ","d":"AQ","t":"AQ"}]))})
+    JOSE::JWK.from_map(map).to_public["oth"]?.should be_nil
+  end
 end

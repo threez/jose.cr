@@ -152,6 +152,7 @@ require "./jose/jwt"
 # jwks = JOSE::JWKS.new([k1_with_kid, k2_with_kid])
 #
 # # Publish only public key material (e.g. as /.well-known/jwks.json).
+# # Symmetric keys such as k2 have no public half and are left out.
 # public_jwks = jwks.to_public
 # public_jwks.to_binary # => {"keys":[...]}
 #
