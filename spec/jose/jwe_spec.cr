@@ -398,4 +398,30 @@ describe JOSE::JWE do
     protected_b64 = JSON.parse(JOSE::JWE.json_encrypt(jwk, "x", overrides))["protected"].as_s
     JOSE::JWE.peek_protected(protected_b64)["kid"].as_s.should eq("mine")
   end
+
+  it "rejects an excessive PBES2 iteration count without running it" do
+    header = JOSE::Base64Url.encode(%({"alg":"PBES2-HS256+A128KW","enc":"A128GCM","p2s":"AAAAAAAAAAA","p2c":2147483647}).to_slice)
+    key = JOSE::Base64Url.encode(Bytes.new(24))
+    expect_raises(ArgumentError, /max_p2c/) { JOSE::JWE.block_decrypt("pw", "#{header}.#{key}.AA.AA.AA") }
+  end
+
+  it "applies zip: DEF to PBES2 tokens" do
+    overrides = JSON.parse(%({"p2c":1000,"zip":"DEF"})).as_h
+    token = JOSE::JWE.block_encrypt("pw", "a" * 1000, overrides)
+    JOSE::JWE.peek_ciphertext(token.compact).size.should be < 100
+    JOSE::JWE.block_decrypt("pw", token).should eq("a" * 1000)
+  end
+
+  it "stops inflating at max_inflated_size" do
+    jwk = generate_oct_jwk(32)
+    zip = {"zip" => JSON::Any.new("DEF")}
+    limit = JOSE::JWE.max_inflated_size
+    begin
+      JOSE::JWE.max_inflated_size = 1000
+      jwk.block_decrypt(jwk.block_encrypt("a" * 1000, zip)).size.should eq(1000)
+      expect_raises(ArgumentError, /max_inflated_size/) { jwk.block_decrypt(jwk.block_encrypt("a" * 1001, zip)) }
+    ensure
+      JOSE::JWE.max_inflated_size = limit
+    end
+  end
 end

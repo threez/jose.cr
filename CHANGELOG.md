@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `JWK#to_public` also removes `oth` (additional primes of multi-prime RSA keys).
 - `RSA1_5` decryption no longer reveals whether the PKCS#1 v1.5 padding was valid
   (RFC 7516 §11.5): a bad `encrypted_key` now fails the same way as a bad tag.
+- `JWE.block_decrypt` limits the work an untrusted token can demand: the PBES2
+  iteration count to `JWE.max_p2c` (1,000,000; `p2c` = 2^31-1 used to run for many
+  minutes) and `zip: DEF` payloads to `JWE.max_inflated_size` (10 MiB). Raise these
+  class properties if you legitimately exceed them.
 
 ### Fixed
 
@@ -49,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library cannot be decrypted any more.
 - `JWE.block_encrypt` and `JWE.json_encrypt` no longer drop a `kid` given in
   `header_overrides`.
+- `zip: DEF` was announced in the header but not applied when encrypting with a
+  password, and ignored when decrypting.
 
 ## [1.3.3] - 2026-10-11
 

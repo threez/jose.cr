@@ -17,6 +17,14 @@ module JOSE
   # - *AES-GCM:* `A128GCM`, `A192GCM`, `A256GCM`
   # - *AES-CBC + HMAC-SHA2:* `A128CBC-HS256`, `A192CBC-HS384`, `A256CBC-HS512`
   module JWE
+    # Largest PBES2 iteration count (`p2c`) accepted by `block_decrypt`. The value
+    # comes from the untrusted token header and directly controls the CPU time
+    # spent. Raise it if you encrypt with a larger `p2c`.
+    class_property max_p2c : Int32 = 1_000_000
+
+    # Largest size in bytes a `"zip": "DEF"` payload may expand to on decryption.
+    class_property max_inflated_size : Int32 = 10 * 1024 * 1024
+
     # Encrypts *plain_text* for *jwk* and returns a compact `EncryptedBinary`.
     #
     # *header_overrides* is an optional map that may contain:
@@ -219,7 +227,9 @@ module JOSE
 
       iv = Random::Secure.random_bytes(iv_len)
       aad = protected_header.to_slice
-      ciphertext, tag = enc_encrypt(enc, cek, iv, plain_text.to_slice, aad)
+      zip = header_overrides.try(&.["zip"]?.try(&.as_s))
+      content = zip == "DEF" ? deflate_compress(plain_text.to_slice) : plain_text.to_slice
+      ciphertext, tag = enc_encrypt(enc, cek, iv, content, aad)
 
       assemble_compact(protected_header, encrypted_key, iv, ciphertext, tag)
     end
@@ -233,6 +243,7 @@ module JOSE
       enc = header["enc"].as_s
       p2s = Base64Url.decode(header["p2s"].as_s)
       p2c = header["p2c"].as_i
+      raise ArgumentError.new("PBES2 iteration count #{p2c} exceeds JWE.max_p2c") if p2c > max_p2c
       aad = protected_header_b64.to_slice
 
       unless alg.starts_with?("PBES2-")
@@ -243,6 +254,7 @@ module JOSE
       cek = JWA::AES_KW.unwrap(kek, encrypted_key_bytes)
 
       plaintext = enc_decrypt(enc, cek, iv, ciphertext, tag, aad)
+      plaintext = deflate_decompress(plaintext) if header["zip"]?.try(&.as_s) == "DEF"
       String.new(plaintext)
     end
 
@@ -601,7 +613,8 @@ module JOSE
 
     private def self.deflate_decompress(data : Bytes) : Bytes
       out_io = IO::Memory.new
-      Compress::Deflate::Reader.open(IO::Memory.new(data)) { |rdr| IO.copy(rdr, out_io) }
+      Compress::Deflate::Reader.open(IO::Memory.new(data)) { |rdr| IO.copy(rdr, out_io, max_inflated_size.to_i64 + 1) }
+      raise ArgumentError.new("Decompressed JWE payload exceeds JWE.max_inflated_size") if out_io.size > max_inflated_size
       out_io.to_slice
     end
   end
