@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
+This release refuses tokens and keys that earlier versions accepted. See
+*Changed* before upgrading.
+
+### Security
+
+- `A128CBC-HS256`, `A192CBC-HS384` and `A256CBC-HS512` ciphertexts could be forged
+  without knowing the key: the length of the IV was not checked, so ciphertext blocks
+  could be moved into it without invalidating the tag. Decryption then dropped the
+  first blocks and returned the rest as authentic. **Upgrade if you decrypt tokens
+  with these algorithms.**
+- Empty HMAC keys (e.g. from an unset environment variable) are refused; everybody
+  could sign tokens for them. Other HMAC keys must be as long as the hash, see below.
+- The `alg` and `use` members of a `JWK` are enforced. A key reserved for `PS256` or
+  `RSA-OAEP-256` was used with `RS256` or `RSA1_5` if the token said so.
+- `JWK.from_pem` no longer prompts for a passphrase on the terminal, or reads one from
+  stdin, when a key is encrypted. This could block a server.
+- Ed25519 signatures are created and verified by OpenSSL instead of variable-time big
+  integer arithmetic.
+- `JWK#inspect`, `#to_s` and `pp` no longer print key material.
+- Tokens have a single valid spelling: base64url with padding, line breaks, the
+  standard alphabet or stray trailing bits is rejected. Before, a denylist of tokens
+  could be bypassed by altering the signature segment.
+- An oversized `encrypted_key` is refused before spending CPU time on unwrapping it.
+- RSA moduli padded with zeros no longer pass the 2048 bit minimum.
+
+### Changed
+
+- `HS256`, `HS384` and `HS512` require keys of at least 32, 48 and 64 bytes (RFC 7518
+  §3.2) and raise `ArgumentError` otherwise. If you cannot change a shorter secret, set
+  `JOSE::JWS.allow_short_hmac_keys = true`.
+- `JWT.verify_strict` rejects tokens with an `aud` claim when no `aud:` is given (RFC
+  7519 §4.1.3). Pass the audience, or `validate_aud: false` to accept any.
+- `JWT.verify_strict` returns `false` for malformed tokens and claims of the wrong type
+  instead of raising. Only an unusable key raises.
+- Symmetric keys must have exactly the size their JWE algorithm names. `A128KW` with a
+  32-byte key silently used AES-256, which no other implementation can read. Such
+  tokens written by earlier versions cannot be decrypted any more.
+- `dir` without an explicit `enc` picks the algorithm that fits the key, so 48 and 64
+  byte keys work without options.
+- `JWK#private?` returns `true` and `#public?` `false` for symmetric (`oct`) keys.
+- `b64: false` without a matching `crit` is not valid (RFC 7797 §6).
+- An unknown `zip`, or one outside the protected header, is refused.
+- Encrypting with a password requires a `p2c` between 1000 and `JWE.max_p2c`;
+  decrypting requires a salt of at least 8 bytes.
+- Malformed tokens and all decryption failures raise the new `JOSE::Error`, a subclass
+  of `ArgumentError`, instead of a mix of exception types.
+
+### Added
+
+- `algs:` for `JWS.verify`, `.verify_detached`, `.verify_json` and `JWK#verify`, and
+  `algs:` / `encs:` for `JWE.block_decrypt`, `.json_decrypt`, `JWK#block_decrypt` and
+  `JWT.decrypt` restrict the accepted algorithms (RFC 8725 §3.1).
+- `required:`, `leeway:` and `validate_aud:` for `JWT.verify_strict`.
+- `password:` for `JWK.from_pem`, and PEM support for Ed25519 keys.
+- `JWK#permits?` and `Base64Url.decode_lenient`.
+
+### Fixed
+
+- `SignedBinary#to_s` returns the compact token, so `"Bearer #{signed}"` works.
+- A malformed entry no longer makes the rest unusable in `JWKS.from_map`, lookups by
+  `kid`, `JWS.verify_json` and `JWE.json_decrypt`.
+- EC coordinates longer than the curve allows are rejected.
+- `JWE.json_encrypt` omits `encrypted_key` when it is empty (RFC 7516 §7.2.1).
+- Errors reported by OpenSSL while encrypting with AES-GCM or configuring RSA-PSS are
+  no longer ignored.
+
+### Deprecated
+
+- `JWK#ed25519_verify_key` and `#ed25519_signing_key`, which the library no longer uses.
+
 ## [1.3.6] - 2026-12-27
 
 ### Security

@@ -5,7 +5,9 @@ require "openssl/digest"
 require "json"
 require "ed25519"
 require "./jose/lib_crypto"
+require "./jose/error"
 require "./jose/base64url"
+require "./jose/header"
 require "./jose/crit"
 require "./jose/encrypted_binary"
 require "./jose/signed_binary"
@@ -32,7 +34,7 @@ require "./jose/jwt"
 #
 # **Supported key types** (`JWK#kty`)
 # - `"EC"` — P-256, P-384, P-521
-# - `"RSA"` — any bit length (2048+ recommended)
+# - `"RSA"` — 2048 bits or more
 # - `"oct"` — symmetric (HMAC / AES)
 # - `"OKP"` — Ed25519
 #
@@ -55,7 +57,7 @@ require "./jose/jwt"
 # - AES-GCM: `A128GCM`, `A192GCM`, `A256GCM`
 # - AES-CBC-HMAC: `A128CBC-HS256`, `A192CBC-HS384`, `A256CBC-HS512`
 #
-# ## Scenario 1 — Symmetric encryption (`dir` + `A128GCM`)
+# ## Scenario 1 — Symmetric encryption (`A128KW` + `A256GCM`)
 #
 # Alice and Bob share a 16-byte secret key out-of-band.
 #
@@ -67,7 +69,7 @@ require "./jose/jwt"
 #
 # # Alice encrypts a message.
 # token = key.block_encrypt("Hello, Bob!")
-# # => "eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0...<iv>.<ciphertext>.<tag>"
+# # => "eyJhbGciOiJBMTI4S1ciLCJlbmMiOiJBMjU2R0NNIn0.<key>.<iv>.<ciphertext>.<tag>"
 #
 # # Bob decrypts with the same key.
 # plaintext = key.block_decrypt(token)
@@ -191,7 +193,7 @@ require "./jose/jwt"
 #
 # A password string is used directly as the key material. No JWK is required.
 # The default algorithm is PBES2-HS512+A256KW with A256GCM content-encryption
-# and 310 000 PBKDF2 iterations (NIST-recommended minimum).
+# and 310 000 PBKDF2 iterations (RFC 7518 §4.8.1.2 asks for at least 1000).
 #
 # ```
 # require "jose"

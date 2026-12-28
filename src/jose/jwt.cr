@@ -289,14 +289,15 @@ module JOSE
     # Verifies a compact JWS carrying JWT claims.
     #
     # Returns `{valid, jwt, protected_header}`. *valid* is `true` when the
-    # signature is correct. The JWT is decoded regardless of validity.
+    # signature is correct. The JWT is decoded regardless of validity. Raises
+    # `JOSE::Error` if the token is malformed.
+    #
+    # Neither the algorithm nor the claims are checked; prefer `verify_strict`.
     def self.verify(jwk : JWK,
                     signed : String | SignedBinary) : {Bool, JWT, Hash(String, JSON::Any)}
       compact = signed.is_a?(SignedBinary) ? signed.compact : signed
-      valid, payload = JWS.verify(jwk, compact)
-      jwt = from_binary(payload)
-      header = JWS.peek_protected(compact)
-      {valid, jwt, header}
+      valid, _ = JWS.verify(jwk, compact)
+      {valid, peek_payload(compact), peek_protected(compact)}
     end
 
     # Like `verify` but enforces RFC 8725 best-current-practices on top of the
@@ -305,39 +306,50 @@ module JOSE
     # **Always checked:**
     # - `"alg"` header must appear in *allowed_algs* (algorithm-confusion guard).
     #
-    # **Keyword parameters (all optional, off by default except `validate_claims`):**
+    # **Keyword parameters:**
     # - *iss* — expected issuer; token `iss` claim must match exactly (§3.8).
     # - *aud* — expected audience; token must include at least one of the given
-    #   values (§3.9). Accepts a single string or an array.
+    #   values (§3.9). Accepts a single string or an array. Without it, tokens that
+    #   carry an `aud` claim are rejected, as they are meant for somebody else
+    #   (RFC 7519 §4.1.3). Pass `validate_aud: false` to accept them.
     # - *typ* — expected `"typ"` header value, e.g. `"JWT"` or `"at+JWT"` (§3.11).
-    # - *validate_claims* — when `true` (default) the token must not be expired
-    #   and its `nbf` must have been reached (§3.3). Pass `false` to skip.
+    # - *validate_claims* — when `true` (default) the token must not be expired,
+    #   its `nbf` must have been reached (§3.3) and an unexpected `aud` is rejected.
+    #   Pass `false` to skip these checks.
+    # - *required* — names of claims that must be present, e.g. `["exp", "sub"]`.
+    #   A token without `exp` never expires.
+    # - *leeway* — tolerated clock difference when checking `exp` and `nbf`.
     #
     # Returns `{false, jwt, header}` whenever any check fails, even if the
-    # cryptographic signature itself is valid.
+    # cryptographic signature itself is valid. That includes malformed tokens,
+    # for which *jwt* and *header* are empty when they cannot be decoded. Only an
+    # unusable *jwk* raises (`ArgumentError`).
     def self.verify_strict(jwk : JWK, allowed_algs : Array(String),
                            signed : String | SignedBinary, *,
                            iss : String? = nil,
                            aud : (String | Array(String))? = nil,
                            typ : String? = nil,
-                           validate_claims : Bool = true) : {Bool, JWT, Hash(String, JSON::Any)}
+                           validate_claims : Bool = true,
+                           validate_aud : Bool = true,
+                           required : Array(String) = [] of String,
+                           leeway : Time::Span = Time::Span.zero) : {Bool, JWT, Hash(String, JSON::Any)}
       compact = signed.is_a?(SignedBinary) ? signed.compact : signed
-      raise ArgumentError.new("Invalid compact JWS") unless compact.count('.') == 2
+      jwt = JWT.new
+      header = {} of String => JSON::Any
 
-      # §3.1 — algorithm allowlist, enforced before any key is used
-      header = peek_protected(compact)
-      alg = header["alg"]?.try(&.as_s?)
-      return {false, peek_payload(compact), header} unless alg && allowed_algs.includes?(alg)
-
-      valid, jwt, header = verify(jwk, compact)
-      return {false, jwt, header} unless valid
-
-      # §3.11 — explicit typing
-      if typ
-        valid = false unless header["typ"]?.try(&.as_s) == typ
+      begin
+        header = peek_protected(compact)
+        jwt = peek_payload(compact)
+        # §3.1 — algorithm allowlist, enforced before any key is used
+        valid, _ = JWS.verify(jwk, compact, algs: allowed_algs)
+      rescue Error
+        valid = false
       end
 
-      valid = false unless claims_valid?(jwt, iss, aud, validate_claims)
+      # §3.11 — explicit typing
+      valid &&= header["typ"]?.try(&.as_s?) == typ if typ
+      valid &&= required.all? { |name| jwt.fields.has_key?(name) }
+      valid &&= claims_valid?(jwt, iss, aud, validate_claims, validate_aud, leeway)
 
       {valid, jwt, header}
     end
@@ -347,7 +359,7 @@ module JOSE
     # Decodes the payload of *compact* as a `JWT` without verifying the
     # signature.
     def self.peek_payload(compact : String) : JWT
-      from_binary(JWS.peek_payload(compact))
+      new(Header.parse_object(JWS.peek_payload(compact), "JWT"))
     end
 
     # Alias for `peek_payload`.
@@ -374,24 +386,35 @@ module JOSE
       JWE.block_encrypt(jwk, jwt.to_binary, overrides)
     end
 
-    # Decrypts a compact JWE and returns the contained `JWT`.
-    def self.decrypt(jwk : JWK,
-                     encrypted : String | EncryptedBinary) : JWT
-      plain = JWE.block_decrypt(jwk, encrypted)
-      from_binary(plain)
+    # Decrypts a compact JWE and returns the contained `JWT`. *algs* and *encs*
+    # restrict the accepted algorithms as in `JWE.block_decrypt`.
+    #
+    # The claims are not validated. With a public key algorithm anybody can create
+    # such a token, so do not trust the claims unless a signature inside covers them.
+    def self.decrypt(jwk : JWK, encrypted : String | EncryptedBinary, *,
+                     algs : Array(String)? = nil, encs : Array(String)? = nil) : JWT
+      new(Header.parse_object(JWE.block_decrypt(jwk, encrypted, algs: algs, encs: encs), "JWT"))
     end
 
     # ── Private helpers ──────────────────────────────────────────────────────
 
     private def self.claims_valid?(jwt : JWT, iss : String?, aud : (String | Array(String))?,
-                                   validate_time : Bool) : Bool
-      # §3.3 — time-claim validation (exp / nbf)
-      return false if validate_time && !jwt.valid_at?
+                                   validate_claims : Bool, validate_aud : Bool,
+                                   leeway : Time::Span) : Bool
+      if validate_claims
+        # §3.3 — time-claim validation (exp / nbf)
+        now = Time.utc
+        return false if jwt.expired?(now - leeway) || jwt.not_yet_valid?(now + leeway)
+        # RFC 7519 §4.1.3 — the token is meant for an audience we do not belong to
+        return false if aud.nil? && validate_aud && jwt["aud"]?
+      end
       # §3.8 — issuer
       return false if iss && jwt.iss != iss
       # §3.9 — audience
       return false if aud && !aud_match?(jwt.aud, aud)
       true
+    rescue TypeCastError | OverflowError | ArgumentError
+      false # a claim of the wrong type or out of range
     end
 
     # Returns `true` when *jwt_aud* contains at least one value from *expected*.

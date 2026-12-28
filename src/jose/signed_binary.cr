@@ -9,32 +9,32 @@ module JOSE
     def initialize(@compact : String)
     end
 
+    # Writes the compact JWS serialization to *io*.
+    def to_s(io : IO) : Nil
+      io << @compact
+    end
+
     # Returns the decoded protected header without verifying the signature.
     def peek_protected : Hash(String, JSON::Any)
-      JSON.parse(String.new(Base64Url.decode(parts[0]))).as_h
+      JWS.peek_protected(@compact)
     end
 
     # Returns the decoded payload string without verifying the signature.
     def peek_payload : String
-      header = JSON.parse(String.new(Base64Url.decode(parts[0]))).as_h
-      header["b64"]?.try(&.as_bool) != false ? String.new(Base64Url.decode(parts[1])) : parts[1]
+      JWS.peek_payload(@compact)
     end
 
     # Returns the raw signature bytes without verifying.
     def peek_signature : Bytes
-      Base64Url.decode(parts[2])
+      JWS.peek_signature(@compact)
     end
 
     # Returns the compact JWS with the payload segment stripped for
     # out-of-band (detached) transmission per RFC 7515 §7.
     # Pass the original payload to `JOSE::JWS.verify_detached`.
     def detach : String
-      p = parts
-      "#{p[0]}..#{p[2]}"
-    end
-
-    private def parts : Array(String)
-      @compact.split('.')
+      header, _, signature = Header.split(@compact, 3, "JWS")
+      "#{header}..#{signature}"
     end
   end
 end

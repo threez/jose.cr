@@ -17,14 +17,15 @@ module JOSE
 
     # Constructs a `JWKS` from a parsed JSON map.
     #
-    # Unknown `kty` values are silently ignored (RFC 7517 §5: "SHOULD ignore
-    # JWKs … with 'kty' values that are not understood").
+    # Entries that are not a JWK or have an unknown `kty` are silently ignored
+    # (RFC 7517 §5: "SHOULD ignore JWKs … with 'kty' values that are not
+    # understood"), so that one bad entry does not make the others unusable.
     def self.from_map(map : Hash(String, JSON::Any)) : JWKS
       known_kty = %w[EC RSA oct OKP]
       raw_keys = map["keys"]?.try(&.as_a) || [] of JSON::Any
       jwks = raw_keys.compact_map do |entry|
-        h = entry.as_h
-        kty = h["kty"]?.try(&.as_s)
+        next unless h = entry.as_h?
+        kty = h["kty"]?.try(&.as_s?)
         next unless kty && known_kty.includes?(kty)
         JWK.from_map(h)
       end
@@ -62,7 +63,7 @@ module JOSE
 
     # Returns the `JWK` whose `kid` equals *kid*, or `nil`.
     def []?(kid : String) : JWK?
-      @keys.find { |k| k["kid"]?.try(&.as_s) == kid }
+      @keys.find { |k| k["kid"]?.try(&.as_s?) == kid }
     end
 
     # Yields each `JWK` in order.
@@ -86,7 +87,7 @@ module JOSE
     # Returns a new `JWKS` with the key whose `kid` equals *kid* removed.
     # Returns an unchanged copy if no key matches.
     def remove(kid : String) : JWKS
-      filter { |k| k["kid"]?.try(&.as_s) != kid }
+      filter { |k| k["kid"]?.try(&.as_s?) != kid }
     end
 
     # Returns a new `JWKS` that is the concatenation of this set and *other*.

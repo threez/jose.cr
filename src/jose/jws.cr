@@ -15,12 +15,28 @@ module JOSE
     # Header extensions this implementation processes when listed in `"crit"`.
     private CRIT_UNDERSTOOD = ["b64"]
 
+    # Key type every supported algorithm requires.
+    private ALG_KTY = {
+      "HS256" => "oct", "HS384" => "oct", "HS512" => "oct",
+      "ES256" => "EC", "ES384" => "EC", "ES512" => "EC",
+      "RS256" => "RSA", "RS384" => "RSA", "RS512" => "RSA",
+      "PS256" => "RSA", "PS384" => "RSA", "PS512" => "RSA",
+      "EdDSA" => "OKP",
+    }
+
+    # Whether to accept HMAC keys shorter than the hash output, which RFC 7518
+    # §3.2 forbids because short secrets can be guessed offline from one token.
+    # Only for interoperating with systems whose secret cannot be changed. Empty
+    # keys are always refused.
+    class_property? allow_short_hmac_keys : Bool = false
+
     # Signs *plain_text* with *jwk* and returns a compact `SignedBinary`.
     #
     # The algorithm is taken from `header_overrides["alg"]` when present;
-    # otherwise it is inferred from *jwk*'s key type (see module doc for
-    # defaults). *header_overrides* may also carry `"kid"` and any custom
-    # header fields.
+    # otherwise from the `"alg"` member of *jwk* or its key type (see module doc
+    # for defaults). *header_overrides* may also carry `"kid"` and any custom
+    # header fields. Raises `ArgumentError` when *jwk* is reserved for something
+    # else by its `"use"` or `"alg"` member, or too short for the algorithm.
     #
     # ```
     # jwk = JOSE::JWK.generate_key({"kty" => JSON::Any.new("EC"), "crv" => JSON::Any.new("P-256")})
@@ -29,26 +45,10 @@ module JOSE
     # ```
     def self.sign(jwk : JWK, plain_text : String,
                   header_overrides : Hash(String, JSON::Any)? = nil) : SignedBinary
-      alg = header_overrides.try(&.["alg"]?.try(&.as_s)) || default_alg(jwk)
+      alg, header, b64 = signing_header(jwk, header_overrides)
+      raise ArgumentError.new("Unencoded JWS payload must not contain '.' (RFC 7797 §7)") if !b64 && plain_text.includes?('.')
 
-      header = {"alg" => JSON::Any.new(alg)} of String => JSON::Any
-      kid = jwk["kid"]?.try(&.as_s)
-      header["kid"] = JSON::Any.new(kid) if kid
-      header_overrides.try &.each { |k, v| header[k] = v }
-
-      b64 = header_overrides.try { |hdrs| hdrs["b64"]? }.try(&.raw) != false
-
-      unless b64
-        raise ArgumentError.new("Unencoded JWS payload must not contain '.' (RFC 7797 §7)") if plain_text.includes?('.')
-        existing_crit = header["crit"]?.try(&.as_a.map(&.as_s)) || [] of String
-        unless existing_crit.includes?("b64")
-          header["crit"] = JSON::Any.new((existing_crit + ["b64"]).map { |str| JSON::Any.new(str) })
-        end
-      end
-
-      header_b64 = Base64Url.encode(header.to_json.to_slice)
-      payload_part = b64 ? Base64Url.encode(plain_text.to_slice) : plain_text
-      signing_input = "#{header_b64}.#{payload_part}"
+      signing_input = "#{Base64Url.encode(header.to_json.to_slice)}.#{payload_segment(plain_text, b64)}"
       sig = compute_signature(jwk, alg, signing_input.to_slice)
       SignedBinary.new("#{signing_input}.#{Base64Url.encode(sig)}")
     end
@@ -58,7 +58,13 @@ module JOSE
     # *signed* may be a raw compact serialization `String` or a `SignedBinary`.
     # Returns `{valid, payload}` where *valid* is `true` when the signature
     # checks out and *payload* is the decoded payload string regardless of
-    # validity. Raises `ArgumentError` if the token does not have three parts.
+    # validity. Raises `JOSE::Error` (an `ArgumentError`) if the token is
+    # malformed, i.e. has no three parts, no readable header or payload, or an
+    # algorithm this library does not know.
+    #
+    # The signature is not valid either when *jwk* is reserved for something else
+    # by its `"use"` or `"alg"` member, or when the `"alg"` of the token is not
+    # one of *algs* (RFC 8725 §3.1).
     #
     # Pass *detached* (the original plain-text payload) when verifying a token
     # with detached content (RFC 7515 §7): the compact token must have an empty
@@ -66,19 +72,16 @@ module JOSE
     # out-of-band. Raises `ArgumentError` if *detached* is given but the token's
     # payload segment is non-empty.
     def self.verify(jwk : JWK, signed : String | SignedBinary,
-                    detached : String? = nil) : {Bool, String}
+                    detached : String? = nil, *, algs : Array(String)? = nil) : {Bool, String}
       compact = signed.is_a?(SignedBinary) ? signed.compact : signed
-      parts = compact.split('.')
-      raise ArgumentError.new("Invalid compact JWS") unless parts.size == 3
-
-      header = JSON.parse(String.new(Base64Url.decode(parts[0]))).as_h
-      alg = header["alg"].as_s
-      b64 = header["b64"]?.try(&.as_bool) != false
+      parts = Header.split(compact, 3, "JWS")
+      header = Header.decode(parts[0])
+      alg = Header.string(header, "alg")
+      b64 = Header.b64?(header)
 
       if detached
         raise ArgumentError.new("Compact JWS has non-empty payload segment; cannot use detached:") unless parts[1].empty?
-        payload_part = b64 ? Base64Url.encode(detached.to_slice) : detached
-        signing_input = "#{parts[0]}.#{payload_part}"
+        signing_input = "#{parts[0]}.#{payload_segment(detached, b64)}"
         payload = detached
       else
         signing_input = "#{parts[0]}.#{parts[1]}"
@@ -87,15 +90,14 @@ module JOSE
 
       sig = begin
         Base64Url.decode(parts[2])
-      rescue Base64::Error
+      rescue Error
         return {false, payload}
       end
 
-      # RFC 7515 §4.1.11 — extensions we do not understand make the JWS invalid.
-      return {false, payload} unless Crit.understood?(header, CRIT_UNDERSTOOD)
+      return {false, payload} if algs && !algs.includes?(alg)
+      return {false, payload} unless acceptable_header?(header, b64)
 
-      valid = verify_signature(jwk, alg, signing_input.to_slice, sig)
-      {valid, payload}
+      {verify_signature(jwk, alg, signing_input.to_slice, sig), payload}
     end
 
     # Signs *plain_text* and returns a **detached** compact JWS (`header..signature`)
@@ -106,34 +108,17 @@ module JOSE
     # used only as signing input and never concatenated into the returned string.
     def self.sign_detached(jwk : JWK, plain_text : String,
                            header_overrides : Hash(String, JSON::Any)? = nil) : String
-      alg = header_overrides.try(&.["alg"]?.try(&.as_s)) || default_alg(jwk)
-
-      header = {"alg" => JSON::Any.new(alg)} of String => JSON::Any
-      kid = jwk["kid"]?.try(&.as_s)
-      header["kid"] = JSON::Any.new(kid) if kid
-      header_overrides.try &.each { |k, v| header[k] = v }
-
-      b64 = header_overrides.try { |hdrs| hdrs["b64"]? }.try(&.raw) != false
-
-      unless b64
-        existing_crit = header["crit"]?.try(&.as_a.map(&.as_s)) || [] of String
-        unless existing_crit.includes?("b64")
-          header["crit"] = JSON::Any.new((existing_crit + ["b64"]).map { |str| JSON::Any.new(str) })
-        end
-      end
-
+      alg, header, b64 = signing_header(jwk, header_overrides)
       header_b64 = Base64Url.encode(header.to_json.to_slice)
-      payload_part = b64 ? Base64Url.encode(plain_text.to_slice) : plain_text
-      signing_input = "#{header_b64}.#{payload_part}"
-      sig = compute_signature(jwk, alg, signing_input.to_slice)
+      sig = compute_signature(jwk, alg, "#{header_b64}.#{payload_segment(plain_text, b64)}".to_slice)
       "#{header_b64}..#{Base64Url.encode(sig)}"
     end
 
     # Verifies a detached compact JWS (`header..signature`) against *payload*.
     # Returns `{valid, payload}` — the same shape as `verify`.
     def self.verify_detached(jwk : JWK, signed : String | SignedBinary,
-                             payload : String) : {Bool, String}
-      verify(jwk, signed, detached: payload)
+                             payload : String, *, algs : Array(String)? = nil) : {Bool, String}
+      verify(jwk, signed, detached: payload, algs: algs)
     end
 
     # ── JSON Serialization (RFC 7515 §7.2) ────────────────────────────────────
@@ -145,44 +130,27 @@ module JOSE
     # **general** form `{"payload":…,"signatures":[…]}`. For the general form
     # every signature entry is tried in order; `{true, payload}` is returned on
     # the first entry that verifies against *jwk*. Returns `{false, payload}`
-    # when no entry verifies. The `alg` value is taken from the protected header
-    # first, then from the unprotected header.
-    def self.verify_json(jwk : JWK, json : String) : {Bool, String}
-      parsed = JSON.parse(json).as_h
-      payload_raw = parsed["payload"].as_s
+    # when no entry verifies; malformed entries are skipped. The `alg` value is
+    # taken from the protected header first, then from the unprotected header.
+    # Pass *algs* to accept only these algorithms (RFC 8725 §3.1).
+    #
+    # Raises `JOSE::Error` when *json* itself or its payload is malformed.
+    def self.verify_json(jwk : JWK, json : String, *, algs : Array(String)? = nil) : {Bool, String}
+      parsed = Header.parse_object(json, "JWS")
+      payload_raw = Header.string(parsed, "payload")
+      entries = if signatures = parsed["signatures"]?
+                  signatures.as_a? || raise Error.new("\"signatures\" must be an array")
+                else
+                  [JSON::Any.new(parsed)]
+                end
 
-      entries = parsed["signatures"]?.try(&.as_a.map(&.as_h)) || [parsed]
-
-      last_b64 = true
+      valid = false
+      b64 = true
       entries.each do |entry|
-        protected_b64 = entry["protected"]?.try(&.as_s) || ""
-        unprotected_h = entry["header"]?.try(&.as_h)
-        sig = Base64Url.decode(entry["signature"].as_s)
-
-        protected_h = protected_b64.empty? ? {} of String => JSON::Any : JSON.parse(String.new(Base64Url.decode(protected_b64))).as_h
-
-        alg = (protected_h["alg"]? || unprotected_h.try(&.["alg"]?)).try(&.as_s)
-        next unless alg
-
-        b64 = protected_h["b64"]?.try(&.as_bool) != false
-        last_b64 = b64
-
-        # RFC 7515 §4.1.11 — "crit" must be integrity protected and understood.
-        next if unprotected_h.try(&.has_key?("crit"))
-        next unless Crit.understood?(protected_h, CRIT_UNDERSTOOD)
-
-        payload = b64 ? String.new(Base64Url.decode(payload_raw)) : payload_raw
-        signing_input = "#{protected_b64}.#{payload_raw}"
-        valid = begin
-          verify_signature(jwk, alg, signing_input.to_slice, sig)
-        rescue
-          false
-        end
-        return {true, payload} if valid
+        valid, b64 = verify_entry(jwk, entry, payload_raw, algs)
+        break if valid
       end
-
-      payload = last_b64 ? String.new(Base64Url.decode(payload_raw)) : payload_raw
-      {false, payload}
+      {valid, b64 ? String.new(Base64Url.decode(payload_raw)) : payload_raw}
     end
 
     # Signs *plain_text* and returns a **JWS Flattened JSON Serialization**.
@@ -205,21 +173,12 @@ module JOSE
       unless prot.has_key?("alg") || unprotected.try(&.has_key?("alg"))
         prot["alg"] = JSON::Any.new(alg)
       end
-      kid = jwk["kid"]?.try(&.as_s)
+      kid = jwk["kid"]?.try(&.as_s?)
       if kid && !prot.has_key?("kid") && !unprotected.try(&.has_key?("kid"))
         prot["kid"] = JSON::Any.new(kid)
       end
 
-      b64 = protected_overrides.try { |hdrs| hdrs["b64"]? }.try(&.raw) != false
-
-      unless b64
-        existing_crit = prot["crit"]?.try(&.as_a.map(&.as_s)) || [] of String
-        unless existing_crit.includes?("b64")
-          prot["crit"] = JSON::Any.new((existing_crit + ["b64"]).map { |str| JSON::Any.new(str) })
-        end
-      end
-
-      payload_part = b64 ? Base64Url.encode(plain_text.to_slice) : plain_text
+      payload_part = payload_segment(plain_text, mark_unencoded(prot))
       protected_b64 = prot.empty? ? "" : Base64Url.encode(prot.to_json.to_slice)
       signing_input = "#{protected_b64}.#{payload_part}"
       sig_b64 = Base64Url.encode(compute_signature(jwk, alg, signing_input.to_slice))
@@ -236,24 +195,80 @@ module JOSE
 
     # Returns the decoded protected header from *compact* without verifying.
     def self.peek_protected(compact : String) : Hash(String, JSON::Any)
-      JSON.parse(String.new(Base64Url.decode(compact.split('.').first))).as_h
+      Header.decode(compact.split('.').first)
     end
 
     # Returns the decoded payload string from *compact* without verifying.
     def self.peek_payload(compact : String) : String
-      p = compact.split('.')
-      header = JSON.parse(String.new(Base64Url.decode(p[0]))).as_h
-      header["b64"]?.try(&.as_bool) != false ? String.new(Base64Url.decode(p[1])) : p[1]
+      parts = Header.split(compact, 3, "JWS")
+      Header.b64?(Header.decode(parts[0])) ? String.new(Base64Url.decode(parts[1])) : parts[1]
     end
 
     # Returns the raw signature bytes from *compact* without verifying.
     def self.peek_signature(compact : String) : Bytes
-      Base64Url.decode(compact.split('.')[2])
+      Base64Url.decode(Header.split(compact, 3, "JWS")[2])
     end
 
     # ── Private helpers ───────────────────────────────────────────────────────
 
+    # Returns `{alg, header, b64}` for a compact JWS.
+    private def self.signing_header(jwk : JWK, overrides : Hash(String, JSON::Any)?) : {String, Hash(String, JSON::Any), Bool}
+      alg = overrides.try(&.["alg"]?.try(&.as_s)) || default_alg(jwk)
+      header = {"alg" => JSON::Any.new(alg)} of String => JSON::Any
+      kid = jwk["kid"]?.try(&.as_s?)
+      header["kid"] = JSON::Any.new(kid) if kid
+      overrides.try &.each { |k, v| header[k] = v }
+      {alg, header, mark_unencoded(header)}
+    end
+
+    # Lists `b64` as critical when *header* disables it (RFC 7797 §6).
+    # Returns whether the payload is encoded.
+    private def self.mark_unencoded(header : Hash(String, JSON::Any)) : Bool
+      return true if Header.b64?(header)
+      critical = header["crit"]?.try(&.as_a) || [] of JSON::Any
+      header["crit"] = JSON::Any.new(critical + [JSON::Any.new("b64")]) unless critical.includes?("b64")
+      false
+    end
+
+    private def self.payload_segment(payload : String, b64 : Bool) : String
+      b64 ? Base64Url.encode(payload.to_slice) : payload
+    end
+
+    # RFC 7515 §4.1.11 — extensions we do not understand make the JWS invalid.
+    # RFC 7797 §6 — an unencoded payload must be announced as critical.
+    private def self.acceptable_header?(header : Hash(String, JSON::Any), b64 : Bool) : Bool
+      return false unless Crit.understood?(header, CRIT_UNDERSTOOD)
+      b64 || header.has_key?("crit")
+    end
+
+    # Verifies one signature of a JSON serialization. Returns `{valid, b64}`.
+    private def self.verify_entry(jwk : JWK, entry : JSON::Any, payload_raw : String,
+                                  algs : Array(String)?) : {Bool, Bool}
+      invalid = {false, true}
+      return invalid unless members = entry.as_h?
+      protected_b64 = members["protected"]?.try(&.as_s?) || ""
+      protected_h = protected_b64.empty? ? {} of String => JSON::Any : Header.decode(protected_b64)
+      unprotected_h = members["header"]?.try(&.as_h?)
+      b64 = Header.b64?(protected_h)
+      invalid = {false, b64}
+
+      alg = (protected_h["alg"]? || unprotected_h.try(&.["alg"]?)).try(&.as_s?)
+      return invalid if alg.nil? || (algs && !algs.includes?(alg))
+      # "crit" must be integrity protected.
+      return invalid if unprotected_h.try(&.has_key?("crit"))
+      return invalid unless acceptable_header?(protected_h, b64)
+
+      sig = Base64Url.decode(Header.string(members, "signature"))
+      {verify_signature(jwk, alg, "#{protected_b64}.#{payload_raw}".to_slice, sig), b64}
+    rescue Error
+      invalid || {false, true}
+    end
+
     private def self.default_alg(jwk : JWK) : String
+      if key_alg = jwk["alg"]?.try(&.as_s?)
+        return key_alg == "Ed25519" ? "EdDSA" : key_alg
+      end
+
       case jwk.kty
       when "EC"
         case jwk["crv"]?.try(&.as_s)
@@ -269,52 +284,49 @@ module JOSE
     end
 
     private def self.compute_signature(jwk : JWK, alg : String, input : Bytes) : Bytes
-      case alg
-      when "HS256" then OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA256, jwk.key_bytes, input)
-      when "HS384" then OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA384, jwk.key_bytes, input)
-      when "HS512" then OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA512, jwk.key_bytes, input)
-      when "ES256", "ES384", "ES512"
-        ecdsa_sign(jwk, alg, input)
-      when "RS256" then rsa_pkcs1_sign(jwk, LibCrypto.evp_sha256, input)
-      when "RS384" then rsa_pkcs1_sign(jwk, LibCrypto.evp_sha384, input)
-      when "RS512" then rsa_pkcs1_sign(jwk, LibCrypto.evp_sha512, input)
-      when "PS256" then rsa_pss_sign(jwk, LibCrypto.evp_sha256, input)
-      when "PS384" then rsa_pss_sign(jwk, LibCrypto.evp_sha384, input)
-      when "PS512" then rsa_pss_sign(jwk, LibCrypto.evp_sha512, input)
-      when "EdDSA" then edsa_sign(jwk, input)
-      else              raise ArgumentError.new("Unsupported JWS alg: #{alg}")
+      raise ArgumentError.new("Unsupported JWS alg: #{alg}") unless kty = ALG_KTY[alg]?
+      raise ArgumentError.new("The \"use\" or \"alg\" of the key does not permit signing with #{alg}") unless jwk.permits?("sig", alg)
+      raise ArgumentError.new("#{alg} requires a key with kty=#{kty}") unless jwk.kty == kty
+
+      case kty
+      when "oct"
+        key = jwk.key_bytes
+        unless hmac_key_size_ok?(key, alg)
+          raise ArgumentError.new("#{alg} requires a key of at least #{hmac_min_size(alg)} bytes (got #{key.size}), see JWS.allow_short_hmac_keys")
+        end
+        OpenSSL::HMAC.digest(hmac_digest(alg), key, input)
+      when "EC"
+        raise ArgumentError.new("#{alg} requires a #{ecdsa_crv(alg)} key") unless ecdsa_key?(jwk, alg)
+        der_to_raw(digest_sign(jwk, alg, input), ecdsa_coord_size(alg))
+      else
+        digest_sign(jwk, alg, input)
       end
+    ensure
+      # Leftover errors would be blamed on the next TLS operation of this thread.
+      LibCryptoJose.ERR_clear_error
     end
 
     private def self.verify_signature(jwk : JWK, alg : String, input : Bytes, sig : Bytes) : Bool
-      # A supported algorithm that does not fit the key type can never verify.
-      case alg[0, 2]
-      when "HS"       then return false unless jwk.kty == "oct"
-      when "ES"       then return false unless jwk.kty == "EC"
-      when "RS", "PS" then return false unless jwk.kty == "RSA"
-      when "Ed"       then return false unless jwk.kty == "OKP"
-      end
+      raise Error.new("Unsupported JWS alg: #{alg}") unless kty = ALG_KTY[alg]?
+      # A supported algorithm that does not fit the key can never verify.
+      return false unless jwk.kty == kty && jwk.permits?("sig", alg)
 
-      case alg
-      when "HS256"
-        expected = OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA256, jwk.key_bytes, input)
-        constant_time_eq(expected, sig)
-      when "HS384"
-        expected = OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA384, jwk.key_bytes, input)
-        constant_time_eq(expected, sig)
-      when "HS512"
-        expected = OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA512, jwk.key_bytes, input)
-        constant_time_eq(expected, sig)
-      when "ES256", "ES384", "ES512"
-        ecdsa_verify(jwk, alg, input, sig)
-      when "RS256" then rsa_pkcs1_verify(jwk, LibCrypto.evp_sha256, input, sig)
-      when "RS384" then rsa_pkcs1_verify(jwk, LibCrypto.evp_sha384, input, sig)
-      when "RS512" then rsa_pkcs1_verify(jwk, LibCrypto.evp_sha512, input, sig)
-      when "PS256" then rsa_pss_verify(jwk, LibCrypto.evp_sha256, input, sig)
-      when "PS384" then rsa_pss_verify(jwk, LibCrypto.evp_sha384, input, sig)
-      when "PS512" then rsa_pss_verify(jwk, LibCrypto.evp_sha512, input, sig)
-      when "EdDSA" then edsa_verify(jwk, input, sig)
-      else              raise ArgumentError.new("Unsupported JWS alg: #{alg}")
+      case kty
+      when "oct"
+        key = jwk.key_bytes
+        # Too short for any algorithm is a mistake of the caller, but too short
+        # for the algorithm chosen by the token is not.
+        unless hmac_key_size_ok?(key, "HS256")
+          raise ArgumentError.new("HMAC keys must have at least 32 bytes (got #{key.size}), see JWS.allow_short_hmac_keys")
+        end
+        return false unless hmac_key_size_ok?(key, alg)
+        constant_time_eq(OpenSSL::HMAC.digest(hmac_digest(alg), key, input), sig)
+      when "EC"
+        coord_size = ecdsa_coord_size(alg)
+        return false unless ecdsa_key?(jwk, alg) && sig.size == 2 * coord_size
+        digest_verify(jwk, alg, input, raw_to_der(sig, coord_size))
+      else
+        digest_verify(jwk, alg, input, sig)
       end
     ensure
       # Leftover errors would be blamed on the next TLS operation of this thread.
@@ -323,6 +335,28 @@ module JOSE
 
     # ── HMAC ──────────────────────────────────────────────────────────────────
 
+    private def self.hmac_digest(alg : String) : OpenSSL::Algorithm
+      case alg
+      when "HS256" then OpenSSL::Algorithm::SHA256
+      when "HS384" then OpenSSL::Algorithm::SHA384
+      else              OpenSSL::Algorithm::SHA512
+      end
+    end
+
+    # RFC 7518 §3.2: the key must be at least as long as the hash output.
+    private def self.hmac_min_size(alg : String) : Int32
+      case alg
+      when "HS256" then 32
+      when "HS384" then 48
+      else              64
+      end
+    end
+
+    private def self.hmac_key_size_ok?(key : Bytes, alg : String) : Bool
+      return false if key.empty?
+      allow_short_hmac_keys? || key.size >= hmac_min_size(alg)
+    end
+
     private def self.constant_time_eq(a : Bytes, b : Bytes) : Bool
       return false unless a.size == b.size
       result = 0_u8
@@ -330,75 +364,78 @@ module JOSE
       result == 0
     end
 
+    # ── Asymmetric signatures ─────────────────────────────────────────────────
+
+    private def self.digest_sign(jwk : JWK, alg : String, input : Bytes) : Bytes
+      with_digest_ctx(jwk, private_key: true) do |ctx, pkey|
+        pctx = LibCryptoJose::EVP_PKEY_CTX.null
+        ret = LibCryptoJose.EVP_DigestSignInit(ctx, pointerof(pctx), message_digest(alg), Pointer(Void).null, pkey)
+        raise "EVP_DigestSignInit failed" unless ret == 1
+        configure_pss_pctx(pctx) if alg.starts_with?("PS")
+
+        sig_len = LibC::SizeT.new(0)
+        ret = LibCryptoJose.EVP_DigestSign(ctx, Pointer(UInt8).null, pointerof(sig_len), input, input.size)
+        raise "EVP_DigestSign failed" unless ret == 1
+        sig = Bytes.new(sig_len)
+        ret = LibCryptoJose.EVP_DigestSign(ctx, sig, pointerof(sig_len), input, input.size)
+        raise "EVP_DigestSign failed" unless ret == 1
+        sig[0, sig_len.to_i]
+      end
+    end
+
+    private def self.digest_verify(jwk : JWK, alg : String, input : Bytes, sig : Bytes) : Bool
+      with_digest_ctx(jwk, private_key: false) do |ctx, pkey|
+        pctx = LibCryptoJose::EVP_PKEY_CTX.null
+        ret = LibCryptoJose.EVP_DigestVerifyInit(ctx, pointerof(pctx), message_digest(alg), Pointer(Void).null, pkey)
+        raise "EVP_DigestVerifyInit failed" unless ret == 1
+        configure_pss_pctx(pctx) if alg.starts_with?("PS")
+        LibCryptoJose.EVP_DigestVerify(ctx, sig, sig.size, input, input.size) == 1
+      end
+    end
+
+    private def self.with_digest_ctx(jwk : JWK, private_key : Bool, &)
+      pkey = jwk.evp_pkey(private_key)
+      begin
+        ctx = LibCrypto.evp_md_ctx_new
+        raise "EVP_MD_CTX_new failed" if ctx.null?
+        begin
+          yield ctx, pkey
+        ensure
+          LibCrypto.evp_md_ctx_free(ctx)
+        end
+      ensure
+        LibCryptoJose.EVP_PKEY_free(pkey)
+      end
+    end
+
+    # Ed25519 hashes the message itself and takes no digest.
+    private def self.message_digest(alg : String) : LibCrypto::EVP_MD
+      case alg
+      when "ES256", "RS256", "PS256" then LibCrypto.evp_sha256
+      when "ES384", "RS384", "PS384" then LibCrypto.evp_sha384
+      when "ES512", "RS512", "PS512" then LibCrypto.evp_sha512
+      else                                Pointer(Void).null.as(LibCrypto::EVP_MD)
+      end
+    end
+
+    # RFC 7518 §3.5: the salt has the size of the digest (-1).
+    {% if compare_versions(LibCrypto::OPENSSL_VERSION, "3.0.0") >= 0 %}
+      private def self.configure_pss_pctx(pctx : LibCryptoJose::EVP_PKEY_CTX)
+        ok = LibCryptoJose.EVP_PKEY_CTX_set_rsa_padding(pctx, LibCryptoJose::RSA_PKCS1_PSS_PADDING) > 0 &&
+             LibCryptoJose.EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, -1) > 0
+        raise "Could not select RSA-PSS padding" unless ok
+      end
+    {% else %}
+      private def self.configure_pss_pctx(pctx : LibCryptoJose::EVP_PKEY_CTX)
+        ok = LibCryptoJose.EVP_PKEY_CTX_ctrl(pctx, LibCryptoJose::EVP_PKEY_RSA, -1,
+          LibCryptoJose::EVP_PKEY_CTRL_RSA_PADDING, LibCryptoJose::RSA_PKCS1_PSS_PADDING, Pointer(Void).null) > 0 &&
+             LibCryptoJose.EVP_PKEY_CTX_ctrl(pctx, LibCryptoJose::EVP_PKEY_RSA, -1,
+               LibCryptoJose::EVP_PKEY_CTRL_RSA_PSS_SALTLEN, -1, Pointer(Void).null) > 0
+        raise "Could not select RSA-PSS padding" unless ok
+      end
+    {% end %}
+
     # ── ECDSA ─────────────────────────────────────────────────────────────────
-
-    private def self.ecdsa_sign(jwk : JWK, alg : String, input : Bytes) : Bytes
-      raise ArgumentError.new("#{alg} requires a #{ecdsa_crv(alg)} key") unless ecdsa_key?(jwk, alg)
-      coord_size = ecdsa_coord_size(alg)
-      md = ecdsa_md(alg)
-
-      ec_key = jwk.ec_private_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_EC_KEY(pkey, ec_key)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            ret = LibCryptoJose.EVP_DigestSignInit(ctx, Pointer(LibCryptoJose::EVP_PKEY_CTX).null, md, Pointer(Void).null, pkey)
-            raise "EVP_DigestSignInit failed" unless ret == 1
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            sig_len = LibC::SizeT.new(0)
-            LibCryptoJose.EVP_DigestSignFinal(ctx, Pointer(UInt8).null, pointerof(sig_len))
-            der_sig = Bytes.new(sig_len)
-            ret = LibCryptoJose.EVP_DigestSignFinal(ctx, der_sig, pointerof(sig_len))
-            raise "EVP_DigestSignFinal failed" unless ret == 1
-            der_to_raw(der_sig[0, sig_len.to_i], coord_size)
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCrypto.ec_key_free(ec_key)
-      end
-    end
-
-    private def self.ecdsa_verify(jwk : JWK, alg : String, input : Bytes, raw_sig : Bytes) : Bool
-      return false unless ecdsa_key?(jwk, alg)
-      coord_size = ecdsa_coord_size(alg)
-      return false if raw_sig.size != 2 * coord_size
-      md = ecdsa_md(alg)
-
-      ec_key = jwk.ec_public_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_EC_KEY(pkey, ec_key)
-          der_sig = raw_to_der(raw_sig, coord_size)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            ret = LibCryptoJose.EVP_DigestVerifyInit(ctx, Pointer(LibCryptoJose::EVP_PKEY_CTX).null, md, Pointer(Void).null, pkey)
-            raise "EVP_DigestVerifyInit failed" unless ret == 1
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            ret = LibCryptoJose.EVP_DigestVerifyFinal(ctx, der_sig, der_sig.size)
-            ret == 1
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCrypto.ec_key_free(ec_key)
-      end
-    end
 
     # Converts DER-encoded ECDSA signature to raw r‖s (zero-padded to coord_size each).
     private def self.der_to_raw(der : Bytes, coord_size : Int32) : Bytes
@@ -468,169 +505,6 @@ module JOSE
       when "ES384" then 48
       when "ES512" then 66
       else              raise ArgumentError.new("Unknown ECDSA alg: #{alg}")
-      end
-    end
-
-    private def self.ecdsa_md(alg : String) : LibCrypto::EVP_MD
-      case alg
-      when "ES256" then LibCrypto.evp_sha256
-      when "ES384" then LibCrypto.evp_sha384
-      when "ES512" then LibCrypto.evp_sha512
-      else              raise ArgumentError.new("Unknown ECDSA alg: #{alg}")
-      end
-    end
-
-    # ── RSA PKCS1 v1.5 ───────────────────────────────────────────────────────
-
-    private def self.rsa_pkcs1_sign(jwk : JWK, md : LibCrypto::EVP_MD, input : Bytes) : Bytes
-      rsa = jwk.rsa_raw_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_RSA(pkey, rsa)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            ret = LibCryptoJose.EVP_DigestSignInit(ctx, Pointer(LibCryptoJose::EVP_PKEY_CTX).null, md, Pointer(Void).null, pkey)
-            raise "EVP_DigestSignInit failed" unless ret == 1
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            sig_len = LibC::SizeT.new(0)
-            LibCryptoJose.EVP_DigestSignFinal(ctx, Pointer(UInt8).null, pointerof(sig_len))
-            sig = Bytes.new(sig_len)
-            ret = LibCryptoJose.EVP_DigestSignFinal(ctx, sig, pointerof(sig_len))
-            raise "EVP_DigestSignFinal failed" unless ret == 1
-            sig[0, sig_len.to_i]
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCryptoJose.RSA_free(rsa)
-      end
-    end
-
-    private def self.rsa_pkcs1_verify(jwk : JWK, md : LibCrypto::EVP_MD, input : Bytes, sig : Bytes) : Bool
-      rsa = jwk.rsa_raw_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_RSA(pkey, rsa)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            ret = LibCryptoJose.EVP_DigestVerifyInit(ctx, Pointer(LibCryptoJose::EVP_PKEY_CTX).null, md, Pointer(Void).null, pkey)
-            raise "EVP_DigestVerifyInit failed" unless ret == 1
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            ret = LibCryptoJose.EVP_DigestVerifyFinal(ctx, sig, sig.size)
-            ret == 1
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCryptoJose.RSA_free(rsa)
-      end
-    end
-
-    # ── RSA PSS ───────────────────────────────────────────────────────────────
-
-    {% if compare_versions(LibCrypto::OPENSSL_VERSION, "3.0.0") >= 0 %}
-      private def self.configure_pss_pctx(pctx : LibCryptoJose::EVP_PKEY_CTX)
-        LibCryptoJose.EVP_PKEY_CTX_set_rsa_padding(pctx, LibCryptoJose::RSA_PKCS1_PSS_PADDING)
-        LibCryptoJose.EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, -1)
-      end
-    {% else %}
-      private def self.configure_pss_pctx(pctx : LibCryptoJose::EVP_PKEY_CTX)
-        LibCryptoJose.EVP_PKEY_CTX_ctrl(pctx, LibCryptoJose::EVP_PKEY_RSA, -1,
-          LibCryptoJose::EVP_PKEY_CTRL_RSA_PADDING, LibCryptoJose::RSA_PKCS1_PSS_PADDING, Pointer(Void).null)
-        LibCryptoJose.EVP_PKEY_CTX_ctrl(pctx, LibCryptoJose::EVP_PKEY_RSA, -1,
-          LibCryptoJose::EVP_PKEY_CTRL_RSA_PSS_SALTLEN, -1, Pointer(Void).null)
-      end
-    {% end %}
-
-    private def self.rsa_pss_sign(jwk : JWK, md : LibCrypto::EVP_MD, input : Bytes) : Bytes
-      rsa = jwk.rsa_raw_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_RSA(pkey, rsa)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            pctx = LibCryptoJose::EVP_PKEY_CTX.null
-            ret = LibCryptoJose.EVP_DigestSignInit(ctx, pointerof(pctx), md, Pointer(Void).null, pkey)
-            raise "EVP_DigestSignInit failed" unless ret == 1
-            configure_pss_pctx(pctx)
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            sig_len = LibC::SizeT.new(0)
-            LibCryptoJose.EVP_DigestSignFinal(ctx, Pointer(UInt8).null, pointerof(sig_len))
-            sig = Bytes.new(sig_len)
-            ret = LibCryptoJose.EVP_DigestSignFinal(ctx, sig, pointerof(sig_len))
-            raise "EVP_DigestSignFinal failed" unless ret == 1
-            sig[0, sig_len.to_i]
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCryptoJose.RSA_free(rsa)
-      end
-    end
-
-    private def self.rsa_pss_verify(jwk : JWK, md : LibCrypto::EVP_MD, input : Bytes, sig : Bytes) : Bool
-      rsa = jwk.rsa_raw_key
-      begin
-        pkey = LibCryptoJose.EVP_PKEY_new
-        raise "EVP_PKEY_new failed" if pkey.null?
-        begin
-          LibCryptoJose.EVP_PKEY_set1_RSA(pkey, rsa)
-          ctx = LibCrypto.evp_md_ctx_new
-          raise "EVP_MD_CTX_new failed" if ctx.null?
-          begin
-            pctx = LibCryptoJose::EVP_PKEY_CTX.null
-            ret = LibCryptoJose.EVP_DigestVerifyInit(ctx, pointerof(pctx), md, Pointer(Void).null, pkey)
-            raise "EVP_DigestVerifyInit failed" unless ret == 1
-            configure_pss_pctx(pctx)
-            ret = LibCrypto.evp_digestupdate(ctx, input, input.size)
-            raise "EVP_DigestUpdate failed" unless ret == 1
-            ret = LibCryptoJose.EVP_DigestVerifyFinal(ctx, sig, sig.size)
-            ret == 1
-          ensure
-            LibCrypto.evp_md_ctx_free(ctx)
-          end
-        ensure
-          LibCryptoJose.EVP_PKEY_free(pkey)
-        end
-      ensure
-        LibCryptoJose.RSA_free(rsa)
-      end
-    end
-
-    # ── EdDSA (Ed25519) ───────────────────────────────────────────────────────
-
-    private def self.edsa_sign(jwk : JWK, input : Bytes) : Bytes
-      signing_key = jwk.ed25519_signing_key
-      signing_key.sign(input)
-    end
-
-    private def self.edsa_verify(jwk : JWK, input : Bytes, sig : Bytes) : Bool
-      verify_key = jwk.ed25519_verify_key
-      begin
-        verify_key.verify(sig, input)
-      rescue Ed25519::VerifyError | ArgumentError # malformed R / s out of range
-        false
       end
     end
   end

@@ -2,6 +2,8 @@
 # Only declares functions/types NOT already present in Crystal's stdlib LibCrypto.
 # Uses LibCrypto::Bio*, LibCrypto::BioMethod*, LibCrypto::EVP_MD_CTX, etc. where
 # those types are already defined by the stdlib.
+#
+# Other shards call these functions, too, so keep the ones JOSE itself does not need.
 # :nodoc:
 lib LibCryptoJose
   # ── Type aliases (not in stdlib LibCrypto) ────────────────────────────────
@@ -22,6 +24,19 @@ lib LibCryptoJose
   fun EC_KEY_get0_private_key(key : LibCrypto::EC_KEY) : BIGNUM
   fun EC_KEY_set_private_key(key : LibCrypto::EC_KEY, priv : BIGNUM) : LibC::Int
   fun EC_KEY_get_curve_name(key : LibCrypto::EC_KEY) : LibC::Int
+
+  # ── EVP PKEY generic key access (OpenSSL 1.1.1+) ──────────────────────────
+  fun EVP_PKEY_get1_RSA(pkey : EVP_PKEY) : RSA
+  fun EVP_PKEY_get1_EC_KEY(pkey : EVP_PKEY) : LibCrypto::EC_KEY
+  fun EVP_PKEY_new_raw_private_key(type : LibC::Int, engine : Void*, key : UInt8*, keylen : LibC::SizeT) : EVP_PKEY
+  fun EVP_PKEY_new_raw_public_key(type : LibC::Int, engine : Void*, key : UInt8*, keylen : LibC::SizeT) : EVP_PKEY
+  fun EVP_PKEY_get_raw_private_key(pkey : EVP_PKEY, priv : UInt8*, len : LibC::SizeT*) : LibC::Int
+  fun EVP_PKEY_get_raw_public_key(pkey : EVP_PKEY, pub : UInt8*, len : LibC::SizeT*) : LibC::Int
+  {% if compare_versions(LibCrypto::OPENSSL_VERSION, "3.0.0") >= 0 %}
+    fun EVP_PKEY_base_id = EVP_PKEY_get_base_id(pkey : EVP_PKEY) : LibC::Int
+  {% else %}
+    fun EVP_PKEY_base_id(pkey : EVP_PKEY) : LibC::Int
+  {% end %}
 
   # ── EC group ──────────────────────────────────────────────────────────────
   fun EC_GROUP_get_curve_name(group : EC_GROUP) : LibC::Int
@@ -76,10 +91,12 @@ lib LibCryptoJose
     fun EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx : EVP_PKEY_CTX, len : LibC::Int) : LibC::Int
   {% end %}
 
-  # ── EVP DigestSign / DigestVerify (EVP_DigestUpdate reuses LibCrypto.evp_digestupdate) ─
+  # ── EVP DigestSign / DigestVerify (one-shot, the only form Ed25519 supports) ─
   fun EVP_DigestSignInit(ctx : LibCrypto::EVP_MD_CTX, pctx : EVP_PKEY_CTX*, type : LibCrypto::EVP_MD, engine : Void*, pkey : EVP_PKEY) : LibC::Int
+  fun EVP_DigestSign(ctx : LibCrypto::EVP_MD_CTX, sig : UInt8*, siglen : LibC::SizeT*, tbs : UInt8*, tbslen : LibC::SizeT) : LibC::Int
   fun EVP_DigestSignFinal(ctx : LibCrypto::EVP_MD_CTX, sig : UInt8*, siglen : LibC::SizeT*) : LibC::Int
   fun EVP_DigestVerifyInit(ctx : LibCrypto::EVP_MD_CTX, pctx : EVP_PKEY_CTX*, type : LibCrypto::EVP_MD, engine : Void*, pkey : EVP_PKEY) : LibC::Int
+  fun EVP_DigestVerify(ctx : LibCrypto::EVP_MD_CTX, sig : UInt8*, siglen : LibC::SizeT, tbs : UInt8*, tbslen : LibC::SizeT) : LibC::Int
   fun EVP_DigestVerifyFinal(ctx : LibCrypto::EVP_MD_CTX, sig : UInt8*, siglen : LibC::SizeT) : LibC::Int
 
   # ── AES-GCM raw encrypt/decrypt (stdlib uses CipherInit_ex / CipherUpdate, not Encrypt*) ─
@@ -122,12 +139,16 @@ lib LibCryptoJose
   fun BIO_ctrl(bio : LibCrypto::Bio*, cmd : LibC::Int, larg : LibC::Long, parg : Void*) : LibC::Long
 
   # ── PEM ───────────────────────────────────────────────────────────────────
+  fun PEM_read_bio_PrivateKey(bp : LibCrypto::Bio*, x : EVP_PKEY*, cb : Void*, u : Void*) : EVP_PKEY
+  fun PEM_read_bio_PUBKEY(bp : LibCrypto::Bio*, x : EVP_PKEY*, cb : Void*, u : Void*) : EVP_PKEY
   fun PEM_read_bio_RSAPrivateKey(bp : LibCrypto::Bio*, x : RSA*, cb : Void*, u : Void*) : RSA
   fun PEM_read_bio_RSA_PUBKEY(bp : LibCrypto::Bio*, x : RSA*, cb : Void*, u : Void*) : RSA
-  fun PEM_write_bio_RSAPrivateKey(bp : LibCrypto::Bio*, rsa : RSA, enc : LibCrypto::EVP_CIPHER, kstr : UInt8*, klen : LibC::Int, cb : Void*, u : Void*) : LibC::Int
-  fun PEM_write_bio_RSA_PUBKEY(bp : LibCrypto::Bio*, rsa : RSA) : LibC::Int
   fun PEM_read_bio_ECPrivateKey(bp : LibCrypto::Bio*, key : LibCrypto::EC_KEY*, cb : Void*, u : Void*) : LibCrypto::EC_KEY
   fun PEM_read_bio_EC_PUBKEY(bp : LibCrypto::Bio*, key : LibCrypto::EC_KEY*, cb : Void*, u : Void*) : LibCrypto::EC_KEY
+  fun PEM_write_bio_PrivateKey(bp : LibCrypto::Bio*, pkey : EVP_PKEY, enc : LibCrypto::EVP_CIPHER, kstr : UInt8*, klen : LibC::Int, cb : Void*, u : Void*) : LibC::Int
+  fun PEM_write_bio_PUBKEY(bp : LibCrypto::Bio*, pkey : EVP_PKEY) : LibC::Int
+  fun PEM_write_bio_RSAPrivateKey(bp : LibCrypto::Bio*, rsa : RSA, enc : LibCrypto::EVP_CIPHER, kstr : UInt8*, klen : LibC::Int, cb : Void*, u : Void*) : LibC::Int
+  fun PEM_write_bio_RSA_PUBKEY(bp : LibCrypto::Bio*, rsa : RSA) : LibC::Int
   fun PEM_write_bio_ECPrivateKey(bp : LibCrypto::Bio*, key : LibCrypto::EC_KEY, enc : LibCrypto::EVP_CIPHER, kstr : UInt8*, klen : LibC::Int, cb : Void*, u : Void*) : LibC::Int
   fun PEM_write_bio_EC_PUBKEY(bp : LibCrypto::Bio*, key : LibCrypto::EC_KEY) : LibC::Int
 
@@ -145,7 +166,8 @@ lib LibCryptoJose
   RSA_PKCS1_OAEP_PADDING = 4
   RSA_PKCS1_PSS_PADDING  = 6
 
-  EVP_PKEY_RSA                  = 6
+  EVP_PKEY_RSA                  =    6
+  EVP_PKEY_ED25519              = 1087
   EVP_PKEY_OP_ENCRYPT           = (1 << 6)
   EVP_PKEY_OP_DECRYPT           = (1 << 7)
   EVP_PKEY_CTRL_RSA_PADDING     = 0x1001
