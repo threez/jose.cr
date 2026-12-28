@@ -40,17 +40,17 @@ Heavily inspired by [ruby-jose](https://github.com/potatosalad/ruby-jose) and
 ```crystal
 require "jose"
 
-# Use a shared secret key with HMAC-SHA256.
-jwk = JOSE::JWK.from_oct("symmetric key".to_slice)
+# Use a shared secret key with HMAC-SHA256. It must have at least 32 bytes.
+jwk = JOSE::JWK.from_oct("a shared secret of 32 bytes or more".to_slice)
 
 # JWK as JSON.
 jwk.to_binary
-# => "{\"k\":\"c3ltbWV0cmljIGtleQ\",\"kty\":\"oct\"}"
+# => "{\"kty\":\"oct\",\"k\":\"YSBzaGFyZWQgc2VjcmV0IG9mIDMyIGJ5dGVzIG9yIG1vcmU\"}"
 
 # Sign a message.
 signed = jwk.sign("test")
 signed.compact
-# => "eyJhbGciOiJIUzI1NiJ9.dGVzdA.VlZz7pJCnos0k-WUL9O9RoT9N--2kHSakNIdOg-MIro"
+# => "eyJhbGciOiJIUzI1NiJ9.dGVzdA.mKuUcvp1otwIaAnbTLjii1XdIrL0cA7zNXRiCgKGRK4"
 
 # Verify with the same key.
 valid, message = jwk.verify(signed)
@@ -99,6 +99,17 @@ decoded["sub"].as_s # => "alice"
 header["typ"].as_s  # => "JWT"
 ```
 
+`verify_strict` returns `false` for anything that is wrong with the token, including
+malformed input. It rejects expired tokens and tokens with an `aud` you did not name.
+Further options:
+
+```crystal
+valid, _, _ = JOSE::JWT.verify_strict(jwk, ["HS256"], signed,
+  aud: "api",
+  required: ["exp", "sub"], # claims that must be present
+  leeway: 30.seconds)       # tolerated clock difference
+```
+
 ### JWKS (RFC 7517 §5)
 
 ```crystal
@@ -128,7 +139,34 @@ openssl ecparam -name prime256v1 -genkey -noout -out ec-p256.pem
 
 ```crystal
 jwk = JOSE::JWK.from_pem(File.read("ec-p256.pem"))
+
+# Encrypted private keys need their password; there is no prompt.
+jwk = JOSE::JWK.from_pem(File.read("encrypted.pem"), password: "secret")
 ```
+
+EC, RSA and Ed25519 keys are supported.
+
+### Restricting algorithms
+
+A token names the algorithms it uses. Accept only the ones you expect:
+
+```crystal
+require "jose"
+
+jwk = JOSE::JWK.generate_key_rsa
+token = jwk.block_encrypt("secret")
+jwk.block_decrypt(token, algs: ["RSA-OAEP"], encs: ["A256GCM"]) # refuses e.g. RSA1_5
+jwk.verify(jwk.sign("test"), algs: ["RS256"])
+
+# Or bind the key itself: "alg" and "use" of a JWK are enforced.
+signing_key = jwk.with(use: "sig", alg: "PS256")
+signing_key.sign("test").peek_protected["alg"] # => "PS256"
+```
+
+### Errors
+
+Malformed tokens and failed decryptions raise `JOSE::Error`, a subclass of
+`ArgumentError`. Unsuitable keys or arguments raise a plain `ArgumentError`.
 
 ### Password-based encryption (PBES2)
 

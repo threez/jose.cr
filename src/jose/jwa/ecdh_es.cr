@@ -100,7 +100,7 @@ module JOSE
         when LibCrypto::NID_X9_62_prime256v1 then "P-256"
         when LibCryptoJose::NID_secp384r1    then "P-384"
         when LibCryptoJose::NID_secp521r1    then "P-521"
-        else                                      raise "Unsupported NID: #{nid}"
+        else                                      raise ArgumentError.new("Unsupported EC curve (NID #{nid})")
         end
       end
     end

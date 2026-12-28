@@ -12,6 +12,7 @@ module JOSE
       #
       # Returns `{ciphertext, tag}` where *tag* is the truncated HMAC output.
       def self.encrypt(key : Bytes, iv : Bytes, plaintext : Bytes, aad : Bytes) : {Bytes, Bytes}
+        check_iv(iv)
         mac_key, enc_key = split_key(key)
         bits = enc_key.size * 8
 
@@ -26,8 +27,9 @@ module JOSE
       end
 
       # Decrypts *ciphertext* and verifies the HMAC tag.
-      # Raises `ArgumentError` on tag mismatch.
+      # Raises `ArgumentError` on tag mismatch or when *iv* is not 16 bytes.
       def self.decrypt(key : Bytes, iv : Bytes, ciphertext : Bytes, tag : Bytes, aad : Bytes) : Bytes
+        check_iv(iv)
         mac_key, enc_key = split_key(key)
         expected_tag = compute_tag(mac_key, aad, iv, ciphertext, tag_len_for(key))
         raise ArgumentError.new("AES-CBC-HMAC: authentication tag mismatch") unless constant_time_eq(tag, expected_tag)
@@ -38,6 +40,12 @@ module JOSE
         cipher.key = enc_key
         cipher.iv = iv
         cipher.update(ciphertext) + cipher.final # strips PKCS7 padding
+      end
+
+      # The MAC covers IV ‖ ciphertext without separating them. An IV of any other
+      # size would let ciphertext blocks be moved into it with the tag still valid.
+      private def self.check_iv(iv : Bytes) : Nil
+        raise ArgumentError.new("AES-CBC-HMAC: IV must be 16 bytes") unless iv.size == 16
       end
 
       private def self.constant_time_eq(a : Bytes, b : Bytes) : Bool
