@@ -248,5 +248,5 @@ require "./jose/jwt"
 # ```
 module JOSE
   # Current library version.
-  VERSION = "1.3.6"
+  VERSION = "1.4.0"
 end
